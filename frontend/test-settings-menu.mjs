@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import {createServer} from 'vite';
+
+const dom=new JSDOM('<!doctype html><div id="root"></div>',{url:'http://localhost'});
+globalThis.window=dom.window; globalThis.document=dom.window.document; globalThis.navigator=dom.window.navigator;
+globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+const {act}=await import('react-dom/test-utils');
+let keyExists=true;
+let titlePending=true;
+const calls=[];
+globalThis.fetch=async (url,options={})=>{
+  calls.push([url,options.method||'GET']);
+  let value;
+  if(url==='/api/settings'&&options.method==='DELETE') value={};
+  else if(url==='/api/settings/api-key') {keyExists=false;value={model:'deepseek-flash',base_url:'',search:false,has_api_key:false,api_key_length:0};}
+  else if(url==='/api/settings') value={model:'deepseek-flash',base_url:'',search:false,has_api_key:keyExists,api_key_length:keyExists?6:0};
+  else if(url==='/api/conversations') value=[{id:'one',title:'测试会话',parent_id:null,title_status:'ready'},{id:'pending',title:titlePending?'原始私人问题':'模型生成的标题',parent_id:null,title_status:titlePending?'pending':'ready'}];
+  else if(url==='/api/conversations/one') value={id:'one',title:'测试会话',parent_id:null,title_status:'ready',messages:[],branches:[],documents:[]};
+  else if(url==='/api/conversations/one/navigation') value=[];
+  else if(url==='/api/conversations/pending') value={id:'pending',title:'原始私人问题',parent_id:null,title_status:'pending',messages:[],branches:[],documents:[]};
+  else if(url==='/api/conversations/pending/navigation') value=[];
+  else throw Error(`Unexpected request: ${url}`);
+  return new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
+};
+const server=await createServer({server:{middlewareMode:true},appType:'custom'});
+try {
+  await act(async()=>{await server.ssrLoadModule('/src/main.tsx');});
+  assert.ok(document.querySelector('.settings-button .lucide-settings'));
+  const pending=document.querySelectorAll('.chat-item')[1];
+  assert.ok(pending.querySelector('[aria-label="正在生成标题"] .lucide-loader-circle'));
+  assert.ok(!pending.textContent.includes('原始私人问题'));
+  assert.notEqual(pending.querySelector('button').title,'原始私人问题');
+  await act(async()=>pending.querySelector('button').click());
+  assert.ok(document.querySelector('header [aria-label="正在生成标题"]'));
+  assert.ok(!document.querySelector('header').textContent.includes('原始私人问题'));
+  titlePending=false;
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,1700));});
+  assert.ok(document.querySelector('header').textContent.includes('模型生成的标题'));
+  assert.ok(document.querySelectorAll('.chat-item')[1].textContent.includes('模型生成的标题'));
+  await act(async()=>document.querySelector('.chat-item > button').click());
+  assert.ok(document.querySelector('.search-toggle .lucide-search'));
+  await act(async()=>document.querySelector('.settings-button').click());
+  const key=document.querySelector('input[aria-label="API Key"]');
+  assert.equal(key.value,'');
+  assert.equal(key.placeholder,'●●●●●●');
+  assert.ok(key.classList.contains('masked-key'));
+  const deleteIcon=document.querySelector('button[aria-label="删除 API Key"] svg');
+  assert.equal(deleteIcon.getAttribute('width'),'15');
+  assert.equal(deleteIcon.getAttribute('height'),'15');
+  await act(async()=>document.querySelector('button[aria-label="删除 API Key"]').click());
+  assert.equal(key.placeholder,'输入你的 API Key');
+  assert.ok(calls.some(([url,method])=>url==='/api/settings/api-key'&&method==='DELETE'));
+  await act(async()=>document.querySelector('.modal-heading button').click());
+  await act(async()=>document.querySelector('.chat-menu-trigger').click());
+  assert.deepEqual(Array.from(document.querySelectorAll('.chat-menu button')).map(button=>button.textContent),['重命名','删除']);
+  await act(async()=>document.querySelector('.chat-menu button').click());
+  assert.equal(document.querySelector('.rename-dialog input').value,'测试会话');
+  console.log('Settings key mask, deletion and conversation menu passed');
+} finally {await server.close();dom.window.close();}

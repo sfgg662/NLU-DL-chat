@@ -1,0 +1,100 @@
+/* Colors are drawn from the lavender, violet and warm paper in the logo. */
+:root {
+  --ink: #302d48;
+  --ink-soft: #514d6b;
+  --muted: #827c9d;
+  --muted-light: #a09ab6;
+  --violet: #7566d8;
+  --violet-deep: #6452c8;
+  --violet-wash: #eeeafd;
+  --line: #e7e1f3;
+  --surface: #fdfbf9;
+  --paper: #fffefa;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.sidebar { background: #f1eefb; border-color: #e4def4; }
+.brand { color: #3e375e; }
+.brand-icon, .welcome-icon { overflow:hidden; padding:0; background:#e1daf9; }
+.brand-icon img, .welcome-icon img, .assistant .avatar img { display:block; width:100%; height:100%; object-fit:cover; transform:scale(1.2); }
+.brand-icon { border-radius:11px; }
+.welcome-icon { border-radius:18px; box-shadow:0 10px 25px #7566d83b; }
+.assistant .avatar { overflow:hidden; padding:0; background:#e6e0fa; }
+.avatar { background:#eeeafa; color:#7869b2; }
+.new-chat, .primary, .send, .branch-input button:not(.image-add) {
+  color:#fff; background:linear-gradient(135deg,#8d7beb,#6f60d6); box-shadow:0 4px 12px #7464cf2b;
+}
+.new-chat:hover, .primary:hover, .send:hover:not(:disabled), .branch-input button:not(.image-add):hover:not(:disabled) { background:linear-gradient(135deg,#8270e5,#6554c8); }
+.section-label { color:#9189ac; }
+.chat-item.selected { background:#e4def7; }
+.chat-item>button:first-child, .settings-button { color:#625a80; }
+.chat-item .chat-menu-trigger, .section-label button { color:#978cb8; }
+.chat-item .chat-menu-trigger:hover { background:#dcd4f5; }
+.side-hint, .local-label { color:#aaa1bd; }
+.documents, .settings-button { border-color:#e3ddf2; }
+.doc { color:#776f92; }.doc i { color:#9d8fc3; }
+.upload { border-color:#d3c9eb; color:#8c7fae; }
+.upload:hover { background:#eae5fa; }
+
+.main, .main header { background:var(--surface); }
+.main header { border-color:#f0ecf4; }
+.main header strong, .welcome h1, .empty-chat h2 { color:#39324f; }
+.main header small, .empty-chat p { color:#a098b0; }
+.model-pill { color:#766ba2; background:#f4f0fc; border-color:#e9e2f6; }
+.welcome p { color:#877e9c; }.eyebrow { color:#9c90c3; }
+.steps { border-color:#eee9f3; }.steps div { border-color:#eee9f3; }
+.steps b { color:#a79bd1; }.steps strong { color:#6f668e; }.steps small { color:#aaa1bb; }
+.empty-icon { color:#9d8ee3; }.hint-card { color:#8e82ae; background:#f8f5fd; border-color:#eee8f9; }
+
+.message-label { color:#6b6386; }.message-text { color:#454057; }
+.muted, .disclaimer { color:#a8a0b8; }
+.message-text mark { color:inherit; background:#ebe4ff; border-bottom-color:#ab99ee; }
+.markdown h1,.markdown h2,.markdown h3,.markdown h4 { color:#3e3659; }
+.markdown a { color:#6d59c4; }.markdown blockquote { color:#84799f; border-color:#c5b8ed; }
+.markdown pre,.markdown code { background:#f3f0f8; }.markdown th,.markdown td { border-color:#e4def0; }
+.composer { background:var(--paper); border-color:#e7e0f0; box-shadow:0 8px 28px #6953a510; }
+.composer textarea,.branch-input textarea { color:#443b5f; }
+.composer textarea::placeholder,.branch-input textarea::placeholder { color:#b4a9c6; }
+.composer-bottom span { color:#b0a6be; }
+.search-toggle { color:#8b80a8; background:#fbf9fd; border-color:#ede7f3; }
+.search-toggle.on { color:#705ac7; background:#eee9fc; border-color:#e1d8f7; }
+.image-add { color:#9183b1; }.image-add:hover { background:#f0ebfa; }
+.image-preview { background:#f6f2fc; border-color:#e6def2; }
+.image-preview button,.message-images img { color:#7e70a0; border-color:#e6def2; }
+.branch-input .image-add { color:#9183b1; }.title-loading { color:#9d8bcf; }
+
+.reasoning-box,.reasoning-content { color:#827998; }
+.reasoning-panel { background:#f8f5fd; border-color:#e9e2f6; }
+.reasoning-title { color:#7865a6; }.reasoning-icon { color:#8c78d1; background:#eee7fb; }
+.reasoning-heading button { color:#8270ad; }.reasoning-heading button:hover { background:#eee8fa; }
+.reasoning-heading button:focus-visible { outline-color:#9f8be2; }
+.reasoning-fade { background:linear-gradient(transparent,#f8f5fd); }
+.tool-activity { color:#8b7ca8; }.tool-activity-icon { background:#eee8fa; }
+
+.trajectory-toggle,.trajectory-panel,.chat-menu,.branch-card,.modal,.rename-dialog { background:var(--paper); border-color:#e9e2f3; box-shadow:0 12px 38px #4f3e8020; }
+.trajectory-toggle { color:#9183b1; }.trajectory-title,.chat-menu button { color:#796b9b; }
+.trajectory-title small,.trajectory-list button { color:#a39ab7; }
+.trajectory-list button:hover,.chat-menu button:hover { color:#725bc5; background:#f5f1fc; }
+.trajectory-tick { background:#e0d8ed; }.trajectory-list button:hover .trajectory-tick { background:#9d89df; }
+.chat-menu button.destructive { color:#b56d79; }.chat-menu button.destructive:hover { background:#fbf0f2; }
+.selection-tool { background:#5b4a97; }
+.branch-head,.branch-input { border-color:#f0eaf5; }.branch-head span,.branch-head small { color:#a091c5; }
+.branch-quote { color:#8e81a6; background:#f7f3fc; border-color:#bdaeea; }
+.draft-body p,.draft-actions span { color:#9e94ae; }
+.draft-body textarea,.rename-dialog input,.form-group input { color:#554b70; border-color:#e5def0; outline-color:#b3a0e8; }
+.modal-backdrop { background:#31264980; }
+.modal-heading button,.header-actions button { color:#a699bc; }
+.modal-heading p,.settings-note,.form-group small { color:#a69ab4; }
+.form-group label span,.provider-options button small { color:#a69bb8; }
+.provider-options button { color:#695c87; border-color:#e7dff1; background:var(--paper); }
+.provider-options button.active { background:#f1ebfc; border-color:#bcacec; }
+.check { color:#756a8c; }.check input { accent-color:var(--violet); }
+.settings-status { color:#7763a4; background:#f4eefc; }
+.secondary { color:#7d6aa2; border-color:#e4dcef; background:var(--paper); }
+.key-input input::placeholder,.key-input input.masked-key::placeholder { color:#a59bb6; }
+.key-input button { color:#a89db9; }.key-input button:hover { color:#7965ae; background:#f2edfa; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .new-chat,.primary,.search-toggle,.image-add,.chat-item,.settings-button { transition:background .18s ease,color .18s ease,box-shadow .18s ease; }
+}
