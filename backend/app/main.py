@@ -173,6 +173,11 @@ def public_settings(s):
     }
 
 
+def validate_api_key_format(key: str):
+    if key and (not key.isascii() or any(ch.isspace() for ch in key)):
+        raise HTTPException(400, 'API Key 格式无效，不能包含中文或空格，请检查后重新粘贴')
+
+
 def client(s, for_reviewer: bool = False):
     base_url = (s.get('reviewer_base_url') if for_reviewer and s.get('reviewer_base_url') else s.get('base_url')) or ''
     key = (s.get('reviewer_api_key') if for_reviewer and s.get('reviewer_api_key') else s.get('api_key')) or ''
@@ -180,6 +185,7 @@ def client(s, for_reviewer: bool = False):
         key = 'ollama-local'
     if not key:
         raise HTTPException(400, '请先在设置中填写 API Key，或通过 OpenRouter 登录、连接本机 Ollama')
+    validate_api_key_format(key)
     return OpenAI(api_key=key, base_url=base_url or None, timeout=90)
 
 
@@ -252,6 +258,8 @@ def put_settings(body: Settings):
     s = body.model_dump()
     s['api_key'] = body.api_key.strip() or prev.get('api_key', '')
     s['reviewer_api_key'] = body.reviewer_api_key.strip() or prev.get('reviewer_api_key', '')
+    validate_api_key_format(s['api_key'])
+    validate_api_key_format(s['reviewer_api_key'])
     CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
     return public_settings(s)
 

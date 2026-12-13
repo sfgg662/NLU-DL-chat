@@ -92,6 +92,11 @@ class HarnessTest(unittest.TestCase):
         bad = self.client.put('/api/settings', json={'protocol': 'demo', 'model': 'x'})
         self.assertEqual(bad.status_code, 400)
 
+        # Non-ASCII API key (e.g. accidentally pasted Chinese prompt) is rejected cleanly
+        bad_key = self.client.put('/api/settings', json={'protocol': 'responses', 'model': 'deepseek-flash', 'api_key': '请搜索一下论文'})
+        self.assertEqual(bad_key.status_code, 400)
+        self.assertIn('API Key 格式无效', bad_key.json()['detail'])
+
         # Sending message without API key is strictly rejected
         root = self.client.post('/api/conversations').json()['id']
         blocked = self.client.post(f'/api/conversations/{root}/messages', json={'content': 'hello'})
