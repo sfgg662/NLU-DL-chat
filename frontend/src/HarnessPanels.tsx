@@ -2,17 +2,11 @@ import React, { useState } from 'react';
 import MarkdownMessage from './MarkdownMessage';
 import {
   MergeIcon,
-  PinIcon,
-  CriticIcon,
-  SparklesIcon,
-  FormulaIcon,
-  BugIcon,
   DownloadIcon,
   CopyIcon,
   CheckIcon,
   CloseIcon,
   LayersIcon,
-  ZapIcon,
   FileIcon,
 } from './Icons';
 
@@ -99,82 +93,44 @@ export function IntentSelectionToolbar({
   onOpenCustom: () => void;
   onQuickIntent: (prompt: string, intent: string, useCritic?: boolean, branchKind?: string) => void;
 }) {
+  const secondary =
+    kind === 'formula'
+      ? { label: '拆解公式', prompt: '请拆解这段公式中每个符号的含义与推导过程', intent: 'formula', useCritic: false, branchKind: 'formula' }
+      : kind === 'code'
+        ? { label: '检查代码', prompt: '检查这段代码在边界输入、并发或异常情况下的潜在问题与改进写法', intent: 'code_bug', useCritic: false, branchKind: 'code_bug' }
+        : { label: '核验', prompt: '请独立审视这段表述是否存在隐含前提遗漏、漏洞或不严谨之处', intent: 'critic', useCritic: true, branchKind: 'critic' };
+
   return (
     <div
       className="selection-tool intent-bar"
-      style={{ left: Math.max(8, Math.min(window.innerWidth - 360, x)), top: Math.max(8, y) }}
+      style={{ left: Math.max(8, Math.min(window.innerWidth - 220, x)), top: Math.max(8, y) }}
       data-testid="intent-selection-bar"
     >
       <button type="button" className="intent-primary" disabled={busy} onPointerDown={e => e.preventDefault()} onClick={onOpenCustom}>
-        <SparklesIcon size={12} /> {depthLabel}
+        ✦ {depthLabel}
       </button>
-
-      {kind === 'formula' && (
-        <button
-          type="button"
-          disabled={busy}
-          onPointerDown={e => e.preventDefault()}
-          onClick={() => onQuickIntent('请拆解这段公式中每个符号的含义与推导过程', 'formula', false, 'formula')}
-          data-testid="intent-formula-btn"
-        >
-          <FormulaIcon size={12} /> 拆解公式
-        </button>
-      )}
-
-      {kind === 'code' && (
-        <button
-          type="button"
-          disabled={busy}
-          onPointerDown={e => e.preventDefault()}
-          onClick={() => onQuickIntent('检查这段代码在边界输入、并发或异常情况下的潜在问题与改进写法', 'code_bug', false, 'code_bug')}
-          data-testid="intent-code-bug-btn"
-        >
-          <BugIcon size={12} /> 检查代码
-        </button>
-      )}
-
-      {kind === 'general' && (
-        <button
-          type="button"
-          disabled={busy}
-          onPointerDown={e => e.preventDefault()}
-          onClick={() => onQuickIntent('用直观通俗的例子解释这段话的核心意思与前提条件', 'explain', false, 'ask')}
-        >
-          <ZapIcon size={12} /> 通俗解释
-        </button>
-      )}
-
+      <span className="intent-divider" aria-hidden="true" />
       <button
         type="button"
         disabled={busy}
         onPointerDown={e => e.preventDefault()}
-        onClick={() => onQuickIntent('交叉核验：请独立审视这段表述是否存在隐含前提遗漏、漏洞或不严谨之处', 'critic', true, 'critic')}
-        data-testid="intent-critic-btn"
+        onClick={() => onQuickIntent(secondary.prompt, secondary.intent, secondary.useCritic, secondary.branchKind)}
+        data-testid="intent-secondary-btn"
       >
-        <CriticIcon size={12} /> 换模型核验
+        {secondary.label}
       </button>
     </div>
   );
 }
 
 export function BranchResolutionBar({
-  resolutionState,
-  resolutionNote,
-  hasCompletedReply,
   busy,
   patchProposal,
-  onFoldAnnotate,
-  onProposePatch,
   onApplyPatch,
   onCancelPatch,
 }: {
-  resolutionState?: string;
-  resolutionNote?: string;
-  hasCompletedReply: boolean;
   busy: boolean;
   patchProposal: PatchProposal | null;
-  onFoldAnnotate: () => void;
-  onProposePatch: () => void;
   onApplyPatch: (text: string, summary: string) => void;
   onCancelPatch: () => void;
 }) {
@@ -188,85 +144,51 @@ export function BranchResolutionBar({
     }
   }, [patchProposal]);
 
-  if (!hasCompletedReply) return null;
-
-  if (patchProposal) {
-    return (
-      <div className="patch-diff-box" data-testid="patch-diff-preview">
-        <div className="patch-diff-head">
-          <span>
-            <MergeIcon size={12} /> 局部修订预览
-          </span>
-          <button type="button" onClick={onCancelPatch} aria-label="关闭修订预览">
-            <CloseIcon size={13} />
-          </button>
-        </div>
-        <div className="diff-old-block" title="原片段">
-          <span className="diff-sign">−</span>
-          <div>{patchProposal.old_quote}</div>
-        </div>
-        <div className="diff-new-block">
-          <span className="diff-sign">+</span>
-          <textarea
-            rows={Math.min(6, Math.max(2, editedText.split('\n').length))}
-            value={editedText}
-            onChange={e => setEditedText(e.target.value)}
-            aria-label="修订后的替换内容"
-          />
-        </div>
-        <div className="patch-summary-row">
-          <input
-            value={editedSummary}
-            onChange={e => setEditedSummary(e.target.value)}
-            placeholder="一句话修订说明…"
-            aria-label="合流摘要"
-          />
-          <button type="button" className="secondary compact-btn" onClick={onCancelPatch}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="primary compact-btn"
-            disabled={busy || !editedText.trim()}
-            onClick={() => onApplyPatch(editedText, editedSummary)}
-            data-testid="confirm-apply-patch"
-          >
-            <CheckIcon size={12} /> 应用替换
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (!patchProposal) return null;
 
   return (
-    <div className="branch-resolution-bar">
-      <button
-        type="button"
-        className={`res-btn ${resolutionState === 'annotated' ? 'done' : ''}`}
-        disabled={busy}
-        onClick={onFoldAnnotate}
-        title="浓缩为一句批注挂在原句旁，不占用主线上下文"
-        data-testid="fold-annotation-btn"
-      >
-        <PinIcon size={12} />
-        <span>{resolutionState === 'annotated' ? '已存批注' : '存为批注'}</span>
-      </button>
-      <button
-        type="button"
-        className={`res-btn ${resolutionState === 'merged' ? 'done' : ''}`}
-        disabled={busy}
-        onClick={onProposePatch}
-        title="根据分支结论生成局部修订，原地替换上级片段"
-        data-testid="propose-patch-btn"
-      >
-        <MergeIcon size={12} />
-        <span>{resolutionState === 'merged' ? '已合流修订' : '局部修订'}</span>
-      </button>
-      {resolutionNote && (
-        <span className="res-note-hint" title={resolutionNote}>
-          {resolutionNote}
+    <div className="patch-diff-box" data-testid="patch-diff-preview">
+      <div className="patch-diff-head">
+        <span>
+          <MergeIcon size={12} /> 局部修订预览
         </span>
-      )}
+        <button type="button" onClick={onCancelPatch} aria-label="关闭修订预览">
+          <CloseIcon size={13} />
+        </button>
+      </div>
+      <div className="diff-old-block" title="原片段">
+        <span className="diff-sign">−</span>
+        <div>{patchProposal.old_quote}</div>
+      </div>
+      <div className="diff-new-block">
+        <span className="diff-sign">+</span>
+        <textarea
+          rows={Math.min(5, Math.max(2, editedText.split('\n').length))}
+          value={editedText}
+          onChange={e => setEditedText(e.target.value)}
+          aria-label="修订后的替换内容"
+        />
+      </div>
+      <div className="patch-summary-row">
+        <input
+          value={editedSummary}
+          onChange={e => setEditedSummary(e.target.value)}
+          placeholder="一句话说明…"
+          aria-label="合流摘要"
+        />
+        <button type="button" className="secondary compact-btn" onClick={onCancelPatch}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="primary compact-btn"
+          disabled={busy || !editedText.trim()}
+          onClick={() => onApplyPatch(editedText, editedSummary)}
+          data-testid="confirm-apply-patch"
+        >
+          <CheckIcon size={12} /> 替换
+        </button>
+      </div>
     </div>
   );
 }

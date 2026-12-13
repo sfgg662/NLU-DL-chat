@@ -17,7 +17,6 @@ import {
   ArrowUpIcon,
   StopIcon,
   ImagePlusIcon,
-  SparklesIcon,
   PinIcon,
   MergeIcon,
   UndoIcon,
@@ -241,6 +240,7 @@ function App() {
   // Harness state: Patch preview, Source Slice drawer, Distill modal
   const [patchProposal, setPatchProposal] = useState<PatchProposal | null>(null);
   const [patching, setPatching] = useState(false);
+  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [sliceDrawer, setSliceDrawer] = useState<{ title: string; docType: string; slices: DocSliceItem[]; highlight?: string } | null>(null);
   const [distillData, setDistillData] = useState<{ title: string; markdown: string; metrics?: HarnessMetrics } | null>(null);
 
@@ -493,10 +493,11 @@ function App() {
     }
   }
 
-  async function openDistillModal() {
-    if (!current || current.id === 'draft') return;
+  async function openDistillModal(targetId?: string) {
+    const id = targetId || current?.id;
+    if (!id || id === 'draft') return;
     try {
-      const data = await api<{ title: string; markdown: string; metrics: HarnessMetrics }>(`/conversations/${current.id}/distill`);
+      const data = await api<{ title: string; markdown: string; metrics: HarnessMetrics }>(`/conversations/${id}/distill`);
       setDistillData(data);
     } catch (e) {
       setError((e as Error).message);
@@ -890,7 +891,6 @@ function App() {
     const events = parseToolEvents(m.tool_events);
     const thinkingEvents = events.filter(e => e.area === 'reasoning');
     const bodyEvents = events.filter(e => e.area === 'body');
-    const retrieval = parseRetrievalMeta(m.retrieval_meta);
 
     return (
       <div className={'message ' + m.role} id={'msg-' + m.id} key={m.id}>
@@ -898,7 +898,9 @@ function App() {
         <div className="message-body">
           <div className="message-label">
             {m.role === 'user' ? '你' : 'Granuler'}
-            {m.role === 'assistant' && m.model_used && <span className="msg-model-badge">{m.model_used}</span>}
+            {m.role === 'assistant' && m.model_used && settings.reviewer_model && m.model_used === settings.reviewer_model && m.model_used !== settings.model && (
+              <span className="msg-model-badge">{m.model_used}</span>
+            )}
             {m.status === 'generating' && <span className="muted"> 正在生成…</span>}
           </div>
 
@@ -908,17 +910,6 @@ function App() {
             !!m.reasoning_requested && (
               <div className="reasoning-box">{m.status === 'generating' ? '✧ 正在等待思考内容…' : '✧ 模型未返回可显示的思考内容'}</div>
             )
-          )}
-
-          {retrieval && retrieval.slices && retrieval.slices.length > 0 && (
-            <div
-              className="retrieval-trace-chip"
-              title="点击查看命中的原文切片"
-              onClick={() => openDocumentSlices(retrieval.slices![0].document_id, retrieval.slices![0].locator)}
-              data-testid="retrieval-trace-chip"
-            >
-              <span>参考已命中 {retrieval.matched} 段文档切片</span>
-            </div>
           )}
 
           <ToolActivity events={bodyEvents} />
@@ -1098,15 +1089,10 @@ function App() {
             {!current && <small>一个更从容的阅读与思考空间</small>}
           </div>
           <div className="header-actions">
-            {current && current.id !== 'draft' && current.messages.length > 0 && (
-              <button type="button" className="header-distill-btn" onClick={openDistillModal} data-testid="header-distill-btn">
-                <SparklesIcon size={12} /> 导出纪要
-              </button>
-            )}
             <span
               className={`model-pill clickable-pill ${!isConfigured ? 'unconfigured-pill' : ''}`}
               onClick={() => openSettingsModal()}
-              title={isConfigured ? '点击修改模型与连接设置' : '点击配置 API Key 或通过官方入口登录'}
+              title={isConfigured ? '点击修改模型设置' : '点击配置模型'}
             >
               ✦ {isConfigured ? settings.model : '配置模型'}
             </span>
@@ -1180,7 +1166,7 @@ function App() {
                 <ImageAttachments files={images} remove={index => setImages(images.filter((_, i) => i !== index))} />
                 <textarea
                   onPaste={e => pasteImages(e, false)}
-                  placeholder="输入你的问题…"
+                  placeholder="提出你的问题，或请 Granuler 帮你阅读文档…"
                   value={text}
                   onChange={e => setText(e.target.value)}
                   onKeyDown={e => {
@@ -1259,7 +1245,7 @@ function App() {
             x={selection.x}
             y={selection.y}
             kind={selection.kind}
-            depthLabel={selection.fromInline ? `深入 L${currentBranchDepth + 1}` : '文内提问'}
+            depthLabel={selection.fromInline ? '继续追问' : '文内提问'}
             busy={!!busy}
             onOpenCustom={() => {
               setAsking(true);
@@ -1289,7 +1275,7 @@ function App() {
             </div>
             <div className="branch-quote">{selection.quote}</div>
             <div className="draft-body">
-              <p>你想针对这段内容追问什么？（提问与主线上下文隔离）</p>
+              <p>你想了解这段内容的什么？</p>
               <textarea
                 autoFocus
                 value={draft}
@@ -1317,26 +1303,72 @@ function App() {
           className="branch-card harness-branch-card"
           style={{ left: cardPos.x, top: cardPos.y }}
           onMouseEnter={() => window.clearTimeout(closeTimer.current)}
-          onMouseLeave={leaveCard}
+          onMouseLeave={() => {
+            setBranchMenuOpen(false);
+            leaveCard();
+          }}
           data-testid="active-branch-card"
         >
           <div className="branch-head drag-handle" onPointerDown={e => startDrag(e, 'card')}>
             <div>
               <span>✦</span>
-              <strong>{currentBranchDepth > 1 ? `L${currentBranchDepth} 文内对话` : '文内对话'}</strong>
+              <strong>文内对话</strong>
               <small>{pinned ? '已固定' : '悬浮预览'}</small>
             </div>
-            <button
-              onClick={() => {
-                setBranch(null);
-                setBranchId(null);
-                setPinned(false);
-                setPatchProposal(null);
-              }}
-              aria-label="关闭文内对话"
-            >
-              ×
-            </button>
+            <div className="branch-head-actions">
+              {branch.messages.some(m => m.role === 'assistant' && m.status === 'complete') && (
+                <>
+                  <button
+                    type="button"
+                    className="branch-more-btn"
+                    title="批注与局部修订"
+                    aria-label="更多操作"
+                    onClick={() => setBranchMenuOpen(o => !o)}
+                    data-testid="branch-more-btn"
+                  >
+                    <DotsIcon size={16} aria-hidden="true" />
+                  </button>
+                  {branchMenuOpen && (
+                    <div className="branch-menu-pop">
+                      <button
+                        type="button"
+                        disabled={!!busy || patching}
+                        onClick={() => {
+                          setBranchMenuOpen(false);
+                          void foldBranchAnnotation();
+                        }}
+                        data-testid="fold-annotation-btn"
+                      >
+                        <PinIcon size={13} /> 存为行内批注
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!!busy || patching}
+                        onClick={() => {
+                          setBranchMenuOpen(false);
+                          void requestPatchProposal();
+                        }}
+                        data-testid="propose-patch-btn"
+                      >
+                        <MergeIcon size={13} /> 局部修订主文
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+              <button
+                onClick={() => {
+                  setBranch(null);
+                  setBranchId(null);
+                  setPinned(false);
+                  setPatchProposal(null);
+                  setBranchMenuOpen(false);
+                }}
+                aria-label="关闭文内对话"
+              >
+                ×
+              </button>
+            </div>
           </div>
 
           {branch.ancestors && branch.ancestors.length > 2 && (
@@ -1361,7 +1393,7 @@ function App() {
                       }}
                       title={crumb.quote || crumb.label}
                     >
-                      {isRoot ? '主线' : `L${crumb.depth} ${crumb.label}`}
+                      {isRoot ? '主线' : crumb.label}
                     </button>
                   </React.Fragment>
                 );
@@ -1376,15 +1408,15 @@ function App() {
           {selection && asking && selection.fromInline && (
             <div className="inline-nested-draft" data-testid="inline-nested-draft">
               <div className="inline-nested-head">
-                <span>↳ 开启 L{currentBranchDepth + 1} 深挖：「{selection.quote.slice(0, 34)}{selection.quote.length > 34 ? '…' : ''}」</span>
-                <button type="button" onClick={() => { setSelection(null); setAsking(false); }} aria-label="取消子级深挖">×</button>
+                <span>针对「{selection.quote.slice(0, 28)}{selection.quote.length > 28 ? '…' : ''}」继续追问</span>
+                <button type="button" onClick={() => { setSelection(null); setAsking(false); }} aria-label="取消追问">×</button>
               </div>
               <div className="inline-nested-row">
                 <input
                   autoFocus
                   value={draft}
                   onChange={e => setDraft(e.target.value)}
-                  placeholder={`输入 L${currentBranchDepth + 1} 追问内容，回车即在本卡推进…`}
+                  placeholder="输入你的问题…"
                   onKeyDown={e => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -1393,20 +1425,15 @@ function App() {
                   }}
                 />
                 <button type="button" className="primary compact-btn" disabled={!draft.trim() || !!busy} onClick={createBranch}>
-                  进入 L{currentBranchDepth + 1} →
+                  发送
                 </button>
               </div>
             </div>
           )}
 
           <BranchResolutionBar
-            resolutionState={branch.resolution_state}
-            resolutionNote={branch.resolution_note}
-            hasCompletedReply={branch.messages.some(m => m.role === 'assistant' && m.status === 'complete')}
             busy={!!busy || patching}
             patchProposal={patchProposal}
-            onFoldAnnotate={foldBranchAnnotation}
-            onProposePatch={requestPatchProposal}
             onApplyPatch={confirmApplyPatch}
             onCancelPatch={() => setPatchProposal(null)}
           />
@@ -1431,7 +1458,7 @@ function App() {
             </button>
             <textarea
               onPaste={e => pasteImages(e, true)}
-              placeholder={`在 L${currentBranchDepth} 分支继续追问…`}
+              placeholder="继续追问…"
               value={branchText}
               onFocus={() => setPinned(true)}
               onChange={e => setBranchText(e.target.value)}
@@ -1600,14 +1627,13 @@ function SettingsDialog({
     }
   }
 
-  const presets: Preset[] = form.presets || [
-    { id: 'deepseek-responses', name: 'DeepSeek', subtitle: '推荐 deepseek-flash', protocol: 'responses', model: 'deepseek-flash', fast_model: 'deepseek-flash', reviewer_model: 'deepseek-flash', base_url: 'https://api.deepseek.com', requires_key: true, key_url: 'https://platform.deepseek.com/api_keys' },
-    { id: 'openai', name: 'OpenAI', subtitle: '使用官方默认地址', protocol: 'responses', model: 'gpt-4.1-mini', fast_model: 'gpt-4.1-mini', reviewer_model: 'gpt-4.1', base_url: '', requires_key: true, key_url: 'https://platform.openai.com/api-keys' },
-    { id: 'openrouter', name: 'OpenRouter', subtitle: '支持官方登录 · 多模型', protocol: 'chat_completions', model: 'openai/gpt-4.1-mini', fast_model: 'openai/gpt-4.1-mini', reviewer_model: 'anthropic/claude-3.7-sonnet', base_url: 'https://openrouter.ai/api/v1', requires_key: true, supports_oauth: true, key_url: 'https://openrouter.ai/keys' },
-    { id: 'compatible', name: '通义 / 硅基 / Kimi', subtitle: 'Chat Completions (/v1)', protocol: 'chat_completions', model: 'Qwen/Qwen2.5-72B-Instruct', fast_model: 'Qwen/Qwen2.5-7B-Instruct', reviewer_model: 'Qwen/Qwen2.5-72B-Instruct', base_url: 'https://api.siliconflow.cn/v1', requires_key: true, key_url: 'https://cloud.siliconflow.cn/account/ak' },
-    { id: 'ollama', name: '本机 Ollama', subtitle: '127.0.0.1:11434/v1', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
+  const quickPresets: Preset[] = [
+    { id: 'deepseek', name: 'DeepSeek', subtitle: 'deepseek-flash', protocol: 'responses', model: 'deepseek-flash', fast_model: 'deepseek-flash', reviewer_model: 'deepseek-flash', base_url: 'https://api.deepseek.com', requires_key: true, key_url: 'https://platform.deepseek.com/api_keys' },
+    { id: 'openai', name: 'OpenAI', subtitle: 'gpt-4.1-mini', protocol: 'responses', model: 'gpt-4.1-mini', fast_model: 'gpt-4.1-mini', reviewer_model: 'gpt-4.1', base_url: '', requires_key: true, key_url: 'https://platform.openai.com/api-keys' },
+    { id: 'openrouter', name: 'OpenRouter', subtitle: '支持官方入口登录', protocol: 'chat_completions', model: 'openai/gpt-4.1-mini', fast_model: 'openai/gpt-4.1-mini', reviewer_model: 'anthropic/claude-3.7-sonnet', base_url: 'https://openrouter.ai/api/v1', requires_key: true, supports_oauth: true, key_url: 'https://openrouter.ai/keys' },
+    { id: 'ollama', name: '通义 / 兼容 / Ollama', subtitle: 'Chat API (/v1)', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
   ];
-  const matchedPreset = presets.find(p => p.base_url === form.base_url && p.protocol === form.protocol);
+  const matchedPreset = quickPresets.find(p => p.base_url === form.base_url && p.protocol === form.protocol);
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
@@ -1615,30 +1641,20 @@ function SettingsDialog({
         <div className="modal-heading">
           <div>
             <div className="eyebrow">SETTINGS</div>
-            <h2>模型与连接设置</h2>
-            <p>需配置厂商 API Key、通过 OpenRouter 官方入口登录，或连接本机 Ollama 后使用。</p>
+            <h2>设置</h2>
+            <p>配置 API Key、通过 OpenRouter 官方登录，或连接本机 Ollama。</p>
           </div>
           <button onClick={close}>×</button>
         </div>
 
-        <div className="oauth-entry-card">
-          <div>
-            <strong>官方入口一键登录（OpenRouter）</strong>
-            <small>跳转官方授权页自动获取专属密钥，支持 GPT / Claude / DeepSeek 等多模型</small>
-          </div>
-          <button type="button" className="oauth-login-btn" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
-            官方登录 →
-          </button>
-        </div>
-
         <div className="form-group">
-          <label>服务商预设</label>
+          <label>服务商</label>
           <div className="provider-options preset-grid">
-            {presets.map(p => (
+            {quickPresets.map(p => (
               <button
                 key={p.id}
                 type="button"
-                className={form.protocol === p.protocol && form.base_url === p.base_url && form.model === p.model ? 'active' : ''}
+                className={form.protocol === p.protocol && form.base_url === p.base_url ? 'active' : ''}
                 onClick={() =>
                   setForm({
                     ...form,
@@ -1657,30 +1673,22 @@ function SettingsDialog({
         </div>
 
         <div className="form-group">
-          <label>接口协议</label>
-          <div className="protocol-tabs">
-            <button type="button" className={form.protocol === 'responses' ? 'active' : ''} onClick={() => setForm({ ...form, protocol: 'responses' })}>
-              Responses API
-            </button>
-            <button
-              type="button"
-              className={form.protocol === 'chat_completions' ? 'active' : ''}
-              onClick={() => setForm({ ...form, protocol: 'chat_completions' })}
-            >
-              Chat Completions (/v1)
-            </button>
-          </div>
-        </div>
-
-        <div className="form-group">
           <label>
             <span>API Key</span>
             <span>
-              {form.has_api_key ? '已配置' : isLocalNoKeyUrl(form.base_url) ? '本机服务免填' : '必填'}
-              {matchedPreset?.key_url && (
+              {form.has_api_key ? '已配置' : isLocalNoKeyUrl(form.base_url) ? '本机免填' : '未配置'}
+              {form.base_url.includes('openrouter.ai') ? (
+                <button type="button" className="key-console-link" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
+                  官方登录获取 →
+                </button>
+              ) : matchedPreset?.key_url ? (
                 <a className="key-console-link" href={matchedPreset.key_url} target="_blank" rel="noreferrer">
-                  获取官方 Key ↗
+                  获取 Key ↗
                 </a>
+              ) : (
+                <button type="button" className="key-console-link" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
+                  OpenRouter 官方登录 →
+                </button>
               )}
             </span>
           </label>
@@ -1716,37 +1724,43 @@ function SettingsDialog({
           <input value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash、gpt-4.1-mini" />
         </div>
 
-        <div className="form-group">
-          <label>
-            API Base URL <span>可选</span>
-          </label>
-          <input value={form.base_url} onChange={e => setForm({ ...form, base_url: e.target.value })} placeholder="留空使用 OpenAI 官方地址，或填 /v1 兼容地址" />
-        </div>
-
         <details className="routing-subbox">
-          <summary>进阶：文内快问与核验模型路由（可选）</summary>
+          <summary>高级设置（协议、Base URL 与分流模型）</summary>
+          <div className="form-group">
+            <label>接口协议</label>
+            <div className="protocol-tabs">
+              <button type="button" className={form.protocol === 'responses' ? 'active' : ''} onClick={() => setForm({ ...form, protocol: 'responses' })}>
+                Responses API
+              </button>
+              <button
+                type="button"
+                className={form.protocol === 'chat_completions' ? 'active' : ''}
+                onClick={() => setForm({ ...form, protocol: 'chat_completions' })}
+              >
+                Chat Completions (/v1)
+              </button>
+            </div>
+          </div>
+          <div className="form-group">
+            <label>
+              API Base URL <span>可选</span>
+            </label>
+            <input value={form.base_url} onChange={e => setForm({ ...form, base_url: e.target.value })} placeholder="留空使用 OpenAI 官方地址，或填 /v1 地址" />
+          </div>
           <div className="routing-grid">
             <div className="form-group" style={{ marginTop: 0 }}>
               <label>文内快问模型</label>
-              <input
-                value={form.fast_model || ''}
-                onChange={e => setForm({ ...form, fast_model: e.target.value })}
-                placeholder="留空则复用主线模型"
-              />
+              <input value={form.fast_model || ''} onChange={e => setForm({ ...form, fast_model: e.target.value })} placeholder="留空复用主模型" />
             </div>
             <div className="form-group" style={{ marginTop: 0 }}>
-              <label>核验审稿模型</label>
-              <input
-                value={form.reviewer_model || ''}
-                onChange={e => setForm({ ...form, reviewer_model: e.target.value })}
-                placeholder="点「换模型核验」时调用"
-              />
+              <label>核验模型</label>
+              <input value={form.reviewer_model || ''} onChange={e => setForm({ ...form, reviewer_model: e.target.value })} placeholder="留空复用主模型" />
             </div>
           </div>
         </details>
 
         <label className="check">
-          <input type="checkbox" checked={form.search} onChange={e => setForm({ ...form, search: e.target.checked })} /> 默认启用联网搜索（Responses 协议生效）
+          <input type="checkbox" checked={form.search} onChange={e => setForm({ ...form, search: e.target.checked })} /> 默认启用联网搜索
         </label>
 
         {status && <div className="settings-status">{status}</div>}

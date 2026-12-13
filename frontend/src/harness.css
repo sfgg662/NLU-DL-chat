@@ -163,36 +163,92 @@
 .selection-tool.intent-bar {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  gap: 0;
+  padding: 2px;
   background: #5b4a97;
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(59, 47, 102, 0.25);
+  border-radius: 7px;
+  box-shadow: 0 6px 18px rgba(59, 47, 102, 0.24);
   z-index: 32;
 }
 .selection-tool.intent-bar > button {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+  gap: 4px;
+  font-size: 12px;
   padding: 6px 10px;
-  border-radius: 6px;
-  color: #f4f1ff;
+  border-radius: 5px;
+  color: #f6f4ff;
   white-space: nowrap;
 }
 .selection-tool.intent-bar > button:hover {
   background: rgba(255, 255, 255, 0.14);
 }
 .selection-tool.intent-bar > button.intent-primary {
-  background: rgba(255, 255, 255, 0.18);
-  font-weight: 600;
+  font-weight: 500;
+}
+.intent-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.22);
 }
 
 /* Branch Card & Quiet Breadcrumbs */
 .branch-card.harness-branch-card {
-  width: min(440px, calc(100vw - 20px));
-  height: min(490px, calc(100vh - 24px));
+  width: min(410px, calc(100vw - 20px));
+  height: min(430px, calc(100vh - 24px));
   z-index: 22;
+}
+.branch-head-actions {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.branch-head-actions .branch-more-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  color: #a699bc;
+}
+.branch-head-actions .branch-more-btn:hover {
+  background: #f3effc;
+  color: #6b58b8;
+}
+.branch-menu-pop {
+  position: absolute;
+  top: 30px;
+  right: 26px;
+  min-width: 128px;
+  background: #fffefa;
+  border: 1px solid #e9e2f3;
+  border-radius: 9px;
+  box-shadow: 0 10px 28px rgba(79, 62, 128, 0.16);
+  padding: 4px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.branch-menu-pop button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 12px !important;
+  color: #65598a !important;
+  text-align: left;
+  white-space: nowrap;
+}
+.branch-menu-pop button:hover {
+  background: #f5f1fc;
+  color: #5b46b8 !important;
 }
 .branch-breadcrumbs {
   display: flex;
@@ -598,43 +654,7 @@
   padding-right: 6px;
 }
 
-/* Settings Modal: Official Login + Clean Presets */
-.oauth-entry-card {
-  margin-top: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: #f7f4fd;
-  border: 1px solid #e6dff5;
-}
-.oauth-entry-card strong {
-  display: block;
-  font-size: 12.5px;
-  color: #3f3660;
-}
-.oauth-entry-card small {
-  display: block;
-  font-size: 11px;
-  color: #8c82a8;
-  margin-top: 2px;
-}
-.oauth-login-btn {
-  flex-shrink: 0;
-  border: 1px solid #cfc2f0;
-  background: #ffffff;
-  color: #5f4cc4;
-  border-radius: 7px;
-  padding: 7px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.oauth-login-btn:hover {
-  background: #f1ebfc;
-}
+/* Settings Modal: Compact & Clean */
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -650,7 +670,7 @@
   background: #fffefa;
   color: #726795;
   border-radius: 7px;
-  padding: 7px 8px;
+  padding: 6px 8px;
   font-size: 11.5px;
 }
 .protocol-tabs button.active {
@@ -664,26 +684,33 @@
   text-decoration: none;
   font-weight: 500;
   margin-left: 8px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
 }
 .key-console-link:hover {
   text-decoration: underline;
 }
 .routing-subbox {
-  margin-top: 16px;
-  border: 1px solid #ebe4f7;
-  border-radius: 9px;
-  padding: 10px 12px;
-  background: #faf8fe;
+  margin-top: 14px;
+  border: 1px solid #eee8f7;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: #fbfaff;
 }
 .routing-subbox summary {
   font-size: 12px;
-  font-weight: 600;
-  color: #6b5ea6;
+  font-weight: 500;
+  color: #76699e;
   cursor: pointer;
+}
+.routing-subbox .form-group {
+  margin-top: 12px;
 }
 .routing-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
