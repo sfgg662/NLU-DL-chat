@@ -33,6 +33,7 @@ import {
   type DocSliceItem,
   type HarnessMetrics,
   type PatchProposal,
+  type RootTurnItem,
   type SelectionIntentKind,
   type TreeNodeItem,
 } from './HarnessPanels';
@@ -999,6 +1000,19 @@ function App() {
     branch?.ancestors && branch.ancestors.length > 0
       ? branch.ancestors[branch.ancestors.length - 1].quote
       : current?.branches.find(a => a.id === branchId)?.quote || '';
+  const rootTurns: RootTurnItem[] = [];
+  if (current) {
+    for (let i = 0; i < current.messages.length; i++) {
+      const m = current.messages[i];
+      if (m.role !== 'user') continue;
+      const next = current.messages[i + 1];
+      rootTurns.push({
+        userId: m.id,
+        assistantId: next?.role === 'assistant' ? next.id : undefined,
+        question: m.content.trim() || '[图片]',
+      });
+    }
+  }
   return (
     <div className="app">
       <aside className="sidebar">
@@ -1230,10 +1244,13 @@ function App() {
           onHoverChange={inside => {
             if (!navPinned) setNavOpen(inside);
           }}
-          navCount={nav.length}
+          rootTurns={rootTurns}
           tree={current.tree || []}
           metrics={current.harness_metrics}
           activeBranchId={branchId}
+          onSelectRootTurn={userId => {
+            document.getElementById('msg-' + userId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }}
           onSelectBranchNode={jumpToTreeNode}
           onOpenDistill={openDistillModal}
         />
@@ -1245,7 +1262,7 @@ function App() {
             x={selection.x}
             y={selection.y}
             kind={selection.kind}
-            depthLabel={selection.fromInline ? '继续追问' : '文内提问'}
+            depthLabel={selection.fromInline ? '次级追问' : '文内提问'}
             busy={!!busy}
             onOpenCustom={() => {
               setAsking(true);
@@ -1312,67 +1329,25 @@ function App() {
           <div className="branch-head drag-handle" onPointerDown={e => startDrag(e, 'card')}>
             <div>
               <span>✦</span>
-              <strong>文内对话</strong>
+              <strong>{currentBranchDepth > 1 ? `第 ${currentBranchDepth} 层对话` : '文内对话'}</strong>
               <small>{pinned ? '已固定' : '悬浮预览'}</small>
             </div>
-            <div className="branch-head-actions">
-              {branch.messages.some(m => m.role === 'assistant' && m.status === 'complete') && (
-                <>
-                  <button
-                    type="button"
-                    className="branch-more-btn"
-                    title="批注与局部修订"
-                    aria-label="更多操作"
-                    onClick={() => setBranchMenuOpen(o => !o)}
-                    data-testid="branch-more-btn"
-                  >
-                    <DotsIcon size={16} aria-hidden="true" />
-                  </button>
-                  {branchMenuOpen && (
-                    <div className="branch-menu-pop">
-                      <button
-                        type="button"
-                        disabled={!!busy || patching}
-                        onClick={() => {
-                          setBranchMenuOpen(false);
-                          void foldBranchAnnotation();
-                        }}
-                        data-testid="fold-annotation-btn"
-                      >
-                        <PinIcon size={13} /> 存为批注
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!!busy || patching}
-                        onClick={() => {
-                          setBranchMenuOpen(false);
-                          void requestPatchProposal();
-                        }}
-                        data-testid="propose-patch-btn"
-                      >
-                        <MergeIcon size={13} /> 更新到原文
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-              <button
-                onClick={() => {
-                  setBranch(null);
-                  setBranchId(null);
-                  setPinned(false);
-                  setPatchProposal(null);
-                  setBranchMenuOpen(false);
-                }}
-                aria-label="关闭文内对话"
-              >
-                ×
-              </button>
-            </div>
+            <button
+              onClick={() => {
+                setBranch(null);
+                setBranchId(null);
+                setPinned(false);
+                setPatchProposal(null);
+                setBranchMenuOpen(false);
+              }}
+              aria-label="关闭文内对话"
+            >
+              ×
+            </button>
           </div>
 
-          {branch.ancestors && branch.ancestors.length > 2 && (
-            <div className="branch-breadcrumbs" role="navigation" aria-label="多级对话面包屑" data-testid="branch-breadcrumbs">
+          {branch.ancestors && branch.ancestors.length > 1 && (
+            <div className="branch-breadcrumbs" role="navigation" aria-label="多级对话路径" data-testid="branch-breadcrumbs">
               {branch.ancestors.map((crumb, idx) => {
                 const isLast = idx === branch.ancestors!.length - 1;
                 const isRoot = !crumb.parent_id;
@@ -1393,7 +1368,7 @@ function App() {
                       }}
                       title={crumb.quote || crumb.label}
                     >
-                      {isRoot ? '主线' : crumb.label}
+                      {isRoot ? '主对话' : crumb.label}
                     </button>
                   </React.Fragment>
                 );
@@ -1432,8 +1407,13 @@ function App() {
           )}
 
           <BranchResolutionBar
+            resolutionState={branch.resolution_state}
+            resolutionNote={branch.resolution_note}
+            hasCompletedReply={branch.messages.some(m => m.role === 'assistant' && m.status === 'complete')}
             busy={!!busy || patching}
             patchProposal={patchProposal}
+            onFoldAnnotate={foldBranchAnnotation}
+            onProposePatch={requestPatchProposal}
             onApplyPatch={confirmApplyPatch}
             onCancelPatch={() => setPatchProposal(null)}
           />

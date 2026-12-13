@@ -286,43 +286,47 @@
   font-size: 10px;
 }
 
-/* Branch Resolution Bar (quiet monochrome) */
-.branch-resolution-bar {
+/* Whisper-quiet single-line branch footer actions (存为批注 · 更新到原文) */
+.branch-quiet-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 13px;
-  background: #fcfbfe;
-  border-top: 1px solid #f0eaf7;
+  gap: 8px;
+  padding: 6px 14px;
+  border-top: 1px solid #f2edf8;
+  background: #fffefa;
+  font-size: 11px;
+  color: #9388b0;
 }
-.res-btn {
+.quiet-action-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 5px;
   font-size: 11px;
-  font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 6px;
-  border: 1px solid #e5ddf4;
-  background: #ffffff;
-  color: #6d5ea8;
+  color: #7c6ea8;
   white-space: nowrap;
 }
-.res-btn:hover {
-  background: #f4effc;
+.quiet-action-link:hover {
+  background: #f3effc;
+  color: #5b48b5;
 }
-.res-btn.done {
-  background: #f1ebfc;
-  border-color: #cfc3ee;
-  color: #5744b3;
+.quiet-action-link.done {
+  color: #5b48b5;
+  font-weight: 500;
 }
-.res-note-hint {
+.quiet-action-dot {
+  color: #d2c8e6;
+}
+.quiet-action-note {
+  margin-left: auto;
+  color: #a59bc0;
   font-size: 10.5px;
-  color: #978db3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
 }
 
 /* Localized Diff Preview inside Branch Card */
@@ -459,7 +463,55 @@
 .tree-node-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+.tree-root-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tree-root-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  padding: 7px 8px;
+  text-align: left;
+  color: #463e63;
+  font-size: 12px;
+  font-weight: 500;
+}
+.tree-root-btn:hover {
+  background: #f5f1fc;
+  color: #5a46b8;
+}
+.tree-root-index {
+  flex-shrink: 0;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: #f1ecfb;
+  color: #7c6cb3;
+  font-size: 10px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.tree-children {
+  margin-left: 15px;
+  padding-left: 10px;
+  border-left: 1px solid #e6dff5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tree-branch-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .tree-node-btn {
   display: flex;
@@ -469,10 +521,10 @@
   width: 100%;
   border: 0;
   background: transparent;
-  border-radius: 7px;
-  padding: 7px 9px;
+  border-radius: 6px;
+  padding: 6px 8px;
   text-align: left;
-  color: #5c537a;
+  color: #635a82;
 }
 .tree-node-btn:hover {
   background: #f5f1fc;

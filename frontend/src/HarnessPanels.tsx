@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import MarkdownMessage from './MarkdownMessage';
 import {
   MergeIcon,
+  PinIcon,
   DownloadIcon,
   CopyIcon,
   CheckIcon,
@@ -124,13 +125,23 @@ export function IntentSelectionToolbar({
 }
 
 export function BranchResolutionBar({
+  resolutionState,
+  resolutionNote,
+  hasCompletedReply,
   busy,
   patchProposal,
+  onFoldAnnotate,
+  onProposePatch,
   onApplyPatch,
   onCancelPatch,
 }: {
+  resolutionState?: string;
+  resolutionNote?: string;
+  hasCompletedReply: boolean;
   busy: boolean;
   patchProposal: PatchProposal | null;
+  onFoldAnnotate: () => void;
+  onProposePatch: () => void;
   onApplyPatch: (text: string, summary: string) => void;
   onCancelPatch: () => void;
 }) {
@@ -144,7 +155,40 @@ export function BranchResolutionBar({
     }
   }, [patchProposal]);
 
-  if (!patchProposal) return null;
+  if (!hasCompletedReply) return null;
+
+  if (!patchProposal) {
+    return (
+      <div className="branch-quiet-actions" data-testid="branch-quiet-actions">
+        <button
+          type="button"
+          className={`quiet-action-link ${resolutionState === 'annotated' ? 'done' : ''}`}
+          disabled={busy}
+          onClick={onFoldAnnotate}
+          title="将本段结论收拢为批注附在原回答下方，不增加主对话长度"
+          data-testid="fold-annotation-btn"
+        >
+          <PinIcon size={12} /> {resolutionState === 'annotated' ? '已存批注' : '存为批注'}
+        </button>
+        <span className="quiet-action-dot" aria-hidden="true">·</span>
+        <button
+          type="button"
+          className={`quiet-action-link ${resolutionState === 'merged' ? 'done' : ''}`}
+          disabled={busy}
+          onClick={onProposePatch}
+          title="根据当前问答生成局部修改建议，预览确认后更新到原回答"
+          data-testid="propose-patch-btn"
+        >
+          <MergeIcon size={12} /> {resolutionState === 'merged' ? '已更新原文' : '更新到原文'}
+        </button>
+        {resolutionNote && (
+          <span className="quiet-action-note" title={resolutionNote}>
+            {resolutionNote}
+          </span>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="patch-diff-box" data-testid="patch-diff-preview">
@@ -186,22 +230,29 @@ export function BranchResolutionBar({
           onClick={() => onApplyPatch(editedText, editedSummary)}
           data-testid="confirm-apply-patch"
         >
-          <CheckIcon size={12} /> 替换
+          <CheckIcon size={12} /> 应用替换
         </button>
       </div>
     </div>
   );
 }
 
+export type RootTurnItem = {
+  userId: string;
+  assistantId?: string;
+  question: string;
+};
+
 export function TopologyTreePanel({
   open,
   pinnedOpen,
   onToggleOpen,
   onHoverChange,
-  navCount,
+  rootTurns,
   tree,
   metrics,
   activeBranchId,
+  onSelectRootTurn,
   onSelectBranchNode,
   onOpenDistill,
 }: {
@@ -209,31 +260,82 @@ export function TopologyTreePanel({
   pinnedOpen: boolean;
   onToggleOpen: () => void;
   onHoverChange: (inside: boolean) => void;
-  navCount: number;
+  rootTurns: RootTurnItem[];
   tree: TreeNodeItem[];
   metrics?: HarnessMetrics;
   activeBranchId: string | null;
+  onSelectRootTurn: (userId: string) => void;
   onSelectBranchNode: (node: TreeNodeItem) => void;
   onOpenDistill: () => void;
 }) {
-  const ordered: TreeNodeItem[] = [];
-  const childrenMap = new Map<string, TreeNodeItem[]>();
+  const childrenByParent = new Map<string, TreeNodeItem[]>();
+  const l1ByMessage = new Map<string, TreeNodeItem[]>();
+  const attachedIds = new Set<string>();
+
   for (const node of tree) {
-    const key = node.depth === 1 ? '__root__' : node.parent_id;
-    const arr = childrenMap.get(key) || [];
-    arr.push(node);
-    childrenMap.set(key, arr);
-  }
-  function visit(key: string) {
-    for (const item of childrenMap.get(key) || []) {
-      ordered.push(item);
-      visit(item.id);
+    if (node.depth === 1) {
+      const list = l1ByMessage.get(node.source_message_id) || [];
+      list.push(node);
+      l1ByMessage.set(node.source_message_id, list);
+    } else {
+      const list = childrenByParent.get(node.parent_id) || [];
+      list.push(node);
+      childrenByParent.set(node.parent_id, list);
     }
   }
-  visit('__root__');
-  for (const item of tree) {
-    if (!ordered.some(o => o.id === item.id)) ordered.push(item);
+
+  function renderBranchSubtree(node: TreeNodeItem): React.ReactNode {
+    attachedIds.add(node.id);
+    const stateBadge =
+      node.resolution_state === 'merged'
+        ? '已更新'
+        : node.resolution_state === 'annotated'
+          ? '批注'
+          : node.branch_kind === 'critic'
+            ? '复核'
+            : node.depth > 1
+              ? `第${node.depth}层`
+              : '问答';
+    const kids = childrenByParent.get(node.id) || [];
+    return (
+      <div className="tree-branch-wrap" key={node.id}>
+        <button
+          type="button"
+          className={`tree-node-btn ${activeBranchId === node.id ? 'active' : ''}`}
+          onClick={() => onSelectBranchNode(node)}
+          title={node.quote}
+          data-testid={`topology-node-${node.id}`}
+        >
+          <div className="tree-node-row">
+            <span className={`tree-state-pill state-${node.resolution_state}`}>{stateBadge}</span>
+            <span className="trajectory-text">{node.first_question || node.title}</span>
+          </div>
+          {node.resolution_note && <small className="tree-node-note">{node.resolution_note}</small>}
+        </button>
+        {kids.length > 0 && <div className="tree-children">{kids.map(renderBranchSubtree)}</div>}
+      </div>
+    );
   }
+
+  const rootRendered = rootTurns.map((turn, idx) => {
+    const l1Nodes = turn.assistantId ? l1ByMessage.get(turn.assistantId) || [] : [];
+    return (
+      <div className="tree-root-group" key={turn.userId}>
+        <button
+          type="button"
+          className="tree-root-btn"
+          onClick={() => onSelectRootTurn(turn.userId)}
+          title={turn.question}
+        >
+          <span className="tree-root-index">{idx + 1}</span>
+          <span className="trajectory-text">{turn.question}</span>
+        </button>
+        {l1Nodes.length > 0 && <div className="tree-children">{l1Nodes.map(renderBranchSubtree)}</div>}
+      </div>
+    );
+  });
+
+  const orphanNodes = tree.filter(n => n.depth === 1 && !attachedIds.has(n.id));
 
   return (
     <aside
@@ -247,58 +349,37 @@ export function TopologyTreePanel({
         className="trajectory-toggle"
         onClick={onToggleOpen}
         aria-label="展开提问导航"
-        title="提问导航"
+        title="思考脉络与提问导航"
       >
         <LayersIcon size={16} aria-hidden="true" />
       </button>
 
       <div className="trajectory-panel harness-tree-panel">
         <div className="trajectory-title tree-header-bar">
-          <span>提问导航</span>
+          <span>思考脉络</span>
           <div className="tree-header-right">
             <small>
-              {navCount} 问 · {tree.length} 分支
+              {rootTurns.length} 主问 · {tree.length} 分支
             </small>
-            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起提问导航">
+            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起思考脉络">
               ×
             </button>
           </div>
         </div>
 
+        {metrics && metrics.branch_count > 0 && (
+          <div className="tree-meta-line" data-testid="harness-metrics-card">
+            已收拢 {metrics.branch_count} 条分支（最深 {metrics.max_depth} 层 · 主线精简 {metrics.saved_percent}%）
+          </div>
+        )}
+
         <div className="trajectory-list tree-node-list">
-          {ordered.map(node => {
-            const stateBadge =
-              node.resolution_state === 'merged'
-                ? '已更新'
-                : node.resolution_state === 'annotated'
-                  ? '批注'
-                  : node.branch_kind === 'critic'
-                    ? '复核'
-                    : node.depth > 1
-                      ? `第${node.depth}层`
-                      : '问答';
-            return (
-              <button
-                type="button"
-                key={node.id}
-                className={`tree-node-btn ${activeBranchId === node.id ? 'active' : ''}`}
-                style={{ paddingLeft: `${10 + (node.depth - 1) * 14}px` }}
-                onClick={() => onSelectBranchNode(node)}
-                title={node.quote}
-                data-testid={`topology-node-${node.id}`}
-              >
-                <div className="tree-node-row">
-                  <span className={`tree-state-pill state-${node.resolution_state}`}>{stateBadge}</span>
-                  <span className="trajectory-text">{node.first_question || node.title}</span>
-                </div>
-                {node.resolution_note && <small className="tree-node-note">{node.resolution_note}</small>}
-              </button>
-            );
-          })}
-          {!ordered.length && <p className="side-hint">提问后可在这里快速跳转。</p>}
+          {rootRendered}
+          {orphanNodes.length > 0 && <div className="tree-children">{orphanNodes.map(renderBranchSubtree)}</div>}
+          {!rootTurns.length && !tree.length && <p className="side-hint">提问后可在这里查看完整脉络并快速跳转。</p>}
         </div>
 
-        {tree.length > 0 && (
+        {(rootTurns.length > 0 || tree.length > 0) && (
           <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
             <DownloadIcon size={12} /> 导出笔记
           </button>
