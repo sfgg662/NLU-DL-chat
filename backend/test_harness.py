@@ -164,6 +164,15 @@ class HarnessTest(unittest.TestCase):
             ann = self.client.post(f"/api/branches/{l3['id']}/annotate", json={'note': ''}).json()
             self.assertEqual(ann['resolution_state'], 'annotated')
 
+            # Toggle explicit branch memory into main-thread context
+            mem_on = self.client.patch(f"/api/branches/{l2['id']}/memory", json={'include_in_main': True}).json()
+            self.assertTrue(mem_on['include_in_main'])
+            with main.db() as c:
+                ctx_with_mem, _ = main.build_context(c, main.convo(c, root_id), '继续主线')
+            self.assertTrue(any('已纳入主对话参考' in str(m.get('content', '')) for m in ctx_with_mem))
+            mem_off = self.client.patch(f"/api/branches/{l2['id']}/memory", json={'include_in_main': False}).json()
+            self.assertFalse(mem_off['include_in_main'])
+
             # Propose & apply selective diff patch on L1 -> root
             proposal = self.client.post(f"/api/branches/{l1['id']}/propose-patch").json()
             self.assertIn('Lua', proposal['proposed_text'])

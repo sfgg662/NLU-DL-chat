@@ -102,6 +102,8 @@ def ensure_schema(c: sqlite3.Connection):
         c.execute("ALTER TABLE conversations ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''")
     if 'branch_kind' not in conv_cols:
         c.execute("ALTER TABLE conversations ADD COLUMN branch_kind TEXT NOT NULL DEFAULT 'ask'")
+    if 'include_in_main' not in conv_cols:
+        c.execute('ALTER TABLE conversations ADD COLUMN include_in_main INTEGER NOT NULL DEFAULT 0')
 
 
 with db() as _init_conn:
@@ -236,6 +238,10 @@ class AnnotateIn(BaseModel):
 class ApplyPatchIn(BaseModel):
     proposed_text: str
     summary: str = ''
+
+
+class BranchMemoryIn(BaseModel):
+    include_in_main: bool
 
 
 class OpenRouterExchangeIn(BaseModel):
@@ -393,6 +399,7 @@ def build_conversation_tree_and_metrics(c: sqlite3.Connection, root_id: str):
             'coordinate_type': br.get('coordinate_type') or 'rendered',
             'resolution_state': br.get('resolution_state') or 'open',
             'resolution_note': br.get('resolution_note') or '',
+            'include_in_main': bool(br.get('include_in_main')) or (br.get('resolution_state') == 'merged'),
             'first_question': (user_qs[0][:64] if user_qs else ''),
             'latest_answer_preview': latest_clean,
             'message_count': len(bmsgs),
@@ -824,18 +831,29 @@ def build_context(c, conversation, question, model='deepseek-flash', protocol='r
             messages.extend(history)
             messages.append({'role': 'user', 'content': '我想针对上一条回复中的这段文字提问：\n' + anchor['quote']})
     else:
-        # Inject concise selective-merge summaries (1 sentence per merged branch) into main thread without branch chatter!
-        merged_notes = rows(
+        # Inject concise summaries from merged branches OR branches explicitly opted into main-thread memory
+        memory_rows = rows(
             c.execute(
-                "SELECT resolution_note FROM conversations WHERE root_id=? AND resolution_state='merged' AND trim(resolution_note)<>'' ORDER BY rowid",
+                """SELECT id, resolution_state, resolution_note, include_in_main
+                   FROM conversations
+                   WHERE root_id=? AND parent_id IS NOT NULL
+                     AND (resolution_state='merged' OR include_in_main=1)
+                   ORDER BY rowid""",
                 (conversation['root_id'],),
             )
         )
-        if merged_notes:
-            notes_text = '\n'.join(f"- {r['resolution_note']}" for r in merged_notes[-8:])
+        memory_notes: list[str] = []
+        for r in memory_rows[-10:]:
+            note = (r.get('resolution_note') or '').strip()
+            if not note:
+                bmsgs = rows(c.execute('SELECT role,content FROM messages WHERE conversation_id=? AND status=? ORDER BY rowid', (r['id'], 'complete')))
+                note = summarize_branch_fallback('', bmsgs)['annotation']
+            if note:
+                memory_notes.append(f"- {note}")
+        if memory_notes:
             messages.append({
                 'role': 'system',
-                'content': '用户在文内问答中已确认并更新到主对话的修订说明（后续回答请保持一致）：\n' + notes_text,
+                'content': '以下为已纳入主对话参考的文内问答结论（后续回答请保持一致）：\n' + '\n'.join(memory_notes),
             })
 
     history = rows(
@@ -1139,6 +1157,25 @@ def annotate_branch(branch_id: str, body: AnnotateIn):
         note = note[:140]
         c.execute("UPDATE conversations SET resolution_state='annotated', resolution_note=? WHERE id=?", (note, branch_id))
         return {'ok': True, 'branch_id': branch_id, 'resolution_state': 'annotated', 'resolution_note': note}
+
+
+@app.patch('/api/branches/{branch_id}/memory')
+def toggle_branch_memory(branch_id: str, body: BranchMemoryIn):
+    with db() as c:
+        ensure_schema(c)
+        br = convo(c, branch_id)
+        if not br['parent_id']:
+            raise HTTPException(400, '仅支持对文内分支设置主对话记忆开关')
+        note = (br.get('resolution_note') or '').strip()
+        if body.include_in_main and not note:
+            anc = c.execute('SELECT quote FROM anchors WHERE id=?', (br['anchor_id'],)).fetchone()
+            bmsgs = rows(c.execute('SELECT role,content FROM messages WHERE conversation_id=? AND status=? ORDER BY rowid', (branch_id, 'complete')))
+            note = summarize_branch_fallback(anc['quote'] if anc else '', bmsgs)['annotation'][:140]
+        c.execute(
+            'UPDATE conversations SET include_in_main=?, resolution_note=? WHERE id=?',
+            (1 if body.include_in_main else 0, note, branch_id),
+        )
+        return {'ok': True, 'branch_id': branch_id, 'include_in_main': body.include_in_main, 'resolution_note': note}
 
 
 @app.post('/api/branches/{branch_id}/propose-patch')

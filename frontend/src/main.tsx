@@ -17,6 +17,7 @@ import {
   ArrowUpIcon,
   StopIcon,
   ImagePlusIcon,
+  LayersIcon,
   PinIcon,
   MergeIcon,
   UndoIcon,
@@ -25,14 +26,18 @@ import ToolActivity, { type ToolEvent } from './ToolActivity';
 import {
   BranchResolutionBar,
   IntentSelectionToolbar,
+  QuoteBasketBar,
+  RevisionDiffModal,
   SessionDistillModal,
   SourceSliceDrawer,
   TopologyTreePanel,
   detectSelectionKind,
   type AncestorCrumb,
+  type CollectedQuote,
   type DocSliceItem,
   type HarnessMetrics,
   type PatchProposal,
+  type RevisionDetail,
   type RootTurnItem,
   type SelectionIntentKind,
   type TreeNodeItem,
@@ -201,9 +206,9 @@ function App() {
   const [branch, setBranch] = useState<Conversation | null>(null),
     [branchId, setBranchId] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false),
-    [nav, setNav] = useState<Nav[]>([]),
-    [navOpen, setNavOpen] = useState(false),
-    [navPinned, setNavPinned] = useState(false);
+    [, setNav] = useState<Nav[]>([]),
+    [topologyOpen, setTopologyOpen] = useState(false),
+    [activeRootUserId, setActiveRootUserId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(defaults),
     [showSettings, setShowSettings] = useState(false),
     [settingsHint, setSettingsHint] = useState('');
@@ -238,10 +243,11 @@ function App() {
   const [rename, setRename] = useState<{ id: string; title: string } | null>(null);
   const [renaming, setRenaming] = useState(false);
 
-  // Harness state: Patch preview, Source Slice drawer, Distill modal
+  // Harness state: Patch preview, Source Slice drawer, Distill modal, Multi-quote basket, Diff viewer
   const [patchProposal, setPatchProposal] = useState<PatchProposal | null>(null);
   const [patching, setPatching] = useState(false);
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
+  const [collectedQuotes, setCollectedQuotes] = useState<CollectedQuote[]>([]);
+  const [diffViewRev, setDiffViewRev] = useState<RevisionDetail | null>(null);
   const [sliceDrawer, setSliceDrawer] = useState<{ title: string; docType: string; slices: DocSliceItem[]; highlight?: string } | null>(null);
   const [distillData, setDistillData] = useState<{ title: string; markdown: string; metrics?: HarnessMetrics } | null>(null);
 
@@ -399,11 +405,13 @@ function App() {
     setBranchId(null);
     setSelection(null);
     setPatchProposal(null);
+    setCollectedQuotes([]);
+    setActiveRootUserId(null);
   }
 
   async function selectChat(id: string) {
     try {
-      await loadRoot(id);
+      const loaded = await loadRoot(id);
       setDraftFiles([]);
       setImages([]);
       setBranchImages([]);
@@ -411,6 +419,11 @@ function App() {
       setBranchId(null);
       setSelection(null);
       setPatchProposal(null);
+      setCollectedQuotes([]);
+      setActiveRootUserId(null);
+      if (loaded.tree && loaded.tree.length > 0 && window.innerWidth >= 1080) {
+        setTopologyOpen(true);
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -776,7 +789,110 @@ function App() {
   }
 
   function rightSafeBound() {
-    return navPinned || navOpen ? 316 : 16;
+    return topologyOpen && window.innerWidth >= 960 ? 330 : 16;
+  }
+
+  function pulseElement(el: HTMLElement | null) {
+    if (!el) return;
+    el.classList.remove('locate-pulse');
+    void el.offsetWidth;
+    el.classList.add('locate-pulse');
+    window.setTimeout(() => el.classList.remove('locate-pulse'), 1600);
+  }
+
+  function locateMessage(messageId: string) {
+    const el = document.getElementById('msg-' + messageId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    pulseElement(el);
+  }
+
+  function jumpToRootTurn(turn: RootTurnItem) {
+    setActiveRootUserId(turn.userId);
+    const userEl = document.getElementById('msg-' + turn.userId);
+    const asstEl = turn.assistantId ? document.getElementById('msg-' + turn.assistantId) : null;
+    (userEl || asstEl)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    pulseElement(userEl);
+    if (asstEl) pulseElement(asstEl);
+  }
+
+  function collectCurrentSelection() {
+    if (!selection || selection.fromInline) return;
+    const cleanQuote = selection.quote.trim();
+    if (!cleanQuote) return;
+    setCollectedQuotes(prev => {
+      if (prev.some(q => q.messageId === selection.messageId && q.quote === cleanQuote)) return prev;
+      if (prev.length >= 5) {
+        setNotice('引用篮最多支持同时关联 5 处片段');
+        return prev;
+      }
+      const next = [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          sourceConversationId: selection.sourceConversationId,
+          messageId: selection.messageId,
+          start: selection.start,
+          end: selection.end,
+          quote: cleanQuote,
+        },
+      ];
+      setNotice(`已加入引用篮（共 ${next.length} 处）`);
+      return next;
+    });
+    setSelection(null);
+    setAsking(false);
+    window.getSelection()?.removeAllRanges();
+  }
+
+  function buildMultiQuotePrompt(userQuestion: string, quotes: CollectedQuote[]): string {
+    if (!quotes.length) return userQuestion;
+    const header = quotes.map((q, idx) => `> 引用 ${idx + 1}：${q.quote.replace(/\n+/g, ' ')}`).join('\n');
+    return `请结合以下多处片段回答问题：\n${header}\n\n${userQuestion.trim()}`;
+  }
+
+  async function sendMainMessage() {
+    if (!current) return;
+    const trimmed = text.trim();
+    if (!trimmed && !images.length) return;
+    if (collectedQuotes.length > 0) {
+      const payload = buildMultiQuotePrompt(trimmed || '请对比并说明这些片段之间的关联。', collectedQuotes);
+      setCollectedQuotes([]);
+      await send(current.id, payload, false);
+    } else {
+      await send(current.id, text, false);
+    }
+  }
+
+  async function askInlineMultiQuotes() {
+    if (!current || !collectedQuotes.length) return;
+    if (!ensureConfigured()) return;
+    const primary = collectedQuotes[0];
+    const questionText = buildMultiQuotePrompt(
+      text.trim() || '请结合以上几处片段，对比它们之间的联系与异同，并指出是否存在遗漏或冲突。',
+      collectedQuotes
+    );
+    try {
+      const result = await api<{ id: string }>(
+        '/conversations/' + primary.sourceConversationId + '/branches',
+        json('POST', {
+          source_message_id: primary.messageId,
+          start_offset: primary.start,
+          end_offset: primary.end,
+          quote: primary.quote,
+          coordinate_type: 'rendered',
+          branch_kind: 'ask',
+        })
+      );
+      const anchorEl = document.getElementById('msg-' + primary.messageId);
+      setCollectedQuotes([]);
+      setText('');
+      await loadRoot(current.id);
+      await openBranch(result.id, anchorEl, true);
+      await send(result.id, questionText, true);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   async function openBranch(id: string, el?: HTMLElement | null, pin = false) {
@@ -786,12 +902,12 @@ function App() {
       setBranchText('');
       setPatchProposal(null);
     }
-    const maxLeft = Math.max(20, window.innerWidth - rightSafeBound() - 465);
+    const maxLeft = Math.max(20, window.innerWidth - rightSafeBound() - 430);
     if (el) {
       const r = el.getBoundingClientRect();
       setCardPos({
         x: Math.max(16, Math.min(maxLeft, r.right + 10)),
-        y: Math.max(16, Math.min(window.innerHeight - 520, r.top)),
+        y: Math.max(16, Math.min(window.innerHeight - 465, r.top)),
       });
     } else if (!cardPos.x && !cardPos.y) {
       setCardPos({ x: maxLeft, y: 88 });
@@ -816,10 +932,38 @@ function App() {
   }
 
   async function jumpToTreeNode(node: TreeNodeItem) {
-    const marker = document.querySelector(`[data-branches~="${node.id}"]`) as HTMLElement | null;
-    const target = marker || document.getElementById('msg-' + node.source_message_id);
+    setActiveRootUserId(null);
+    // For nested L2/L3 branches, trace up to the L1 root branch to locate the exact highlight in the main answer!
+    let rootBranch = node;
+    const treeList = current?.tree || [];
+    let guard = 0;
+    while (rootBranch.depth > 1 && guard < 8) {
+      guard += 1;
+      const parentNode = treeList.find(t => t.id === rootBranch.parent_id);
+      if (!parentNode) break;
+      rootBranch = parentNode;
+    }
+    const marker =
+      (document.querySelector(`[data-branches~="${node.id}"]`) as HTMLElement | null) ||
+      (document.querySelector(`[data-branches~="${rootBranch.id}"]`) as HTMLElement | null);
+    const msgEl = document.getElementById('msg-' + rootBranch.source_message_id);
+    const target = marker || msgEl;
     target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    pulseElement(marker || msgEl);
+    if (marker && msgEl) pulseElement(msgEl);
     await openBranch(node.id, target, true);
+  }
+
+  async function toggleBranchMemory(targetBranchId: string, include: boolean) {
+    if (!current) return;
+    try {
+      await api(`/branches/${targetBranchId}/memory`, json('PATCH', { include_in_main: include }));
+      await loadRoot(current.id);
+      if (branchId === targetBranchId) await loadBranch(targetBranchId);
+      setNotice(include ? '已纳入主对话参考记忆' : '已移出主对话参考记忆');
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   async function foldBranchAnnotation() {
@@ -872,6 +1016,7 @@ function App() {
     setPatching(true);
     try {
       await api(`/revisions/${revisionId}/undo`, json('POST', {}));
+      setDiffViewRev(null);
       await loadRoot(current.id);
       if (branchId) await loadBranch(branchId);
       setNotice('已撤销修订');
@@ -971,9 +1116,14 @@ function App() {
                     <strong>已更新：</strong>
                     {rev.summary}
                   </span>
-                  <button type="button" className="undo-rev-btn" onClick={() => undoMessageRevision(rev.id)} data-testid={`undo-revision-${rev.id}`}>
-                    <UndoIcon size={11} /> 撤销
-                  </button>
+                  <div className="rev-strip-actions">
+                    <button type="button" className="undo-rev-btn" onClick={() => setDiffViewRev(rev)} data-testid={`compare-revision-${rev.id}`}>
+                      对比
+                    </button>
+                    <button type="button" className="undo-rev-btn" onClick={() => undoMessageRevision(rev.id)} data-testid={`undo-revision-${rev.id}`}>
+                      <UndoIcon size={11} /> 撤销
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1103,6 +1253,18 @@ function App() {
             {!current && <small>一个更从容的阅读空间</small>}
           </div>
           <div className="header-actions">
+            {current && (
+              <button
+                type="button"
+                className={`header-tree-toggle ${topologyOpen ? 'active' : ''}`}
+                onClick={() => setTopologyOpen(o => !o)}
+                title={topologyOpen ? '收起右侧思考脉络' : '展开右侧思考脉络'}
+                data-testid="header-topology-toggle"
+              >
+                <LayersIcon size={13} aria-hidden="true" />
+                思考脉络{current.tree && current.tree.length > 0 ? ` (${current.tree.length})` : ''}
+              </button>
+            )}
             <span
               className={`model-pill clickable-pill ${!isConfigured ? 'unconfigured-pill' : ''}`}
               onClick={() => openSettingsModal()}
@@ -1176,17 +1338,24 @@ function App() {
               </div>
             </div>
             <div className="composer-wrap">
+              <QuoteBasketBar
+                quotes={collectedQuotes}
+                onLocateQuote={locateMessage}
+                onRemoveQuote={qid => setCollectedQuotes(qs => qs.filter(q => q.id !== qid))}
+                onClearAll={() => setCollectedQuotes([])}
+                onAskInlineMulti={() => void askInlineMultiQuotes()}
+              />
               <div className="composer">
                 <ImageAttachments files={images} remove={index => setImages(images.filter((_, i) => i !== index))} />
                 <textarea
                   onPaste={e => pasteImages(e, false)}
-                  placeholder="提出你的问题，或请 Granuler 帮你阅读文档…"
+                  placeholder={collectedQuotes.length ? '针对上方已选的跨段引用输入你的问题…' : '提出你的问题，或请 Granuler 帮你阅读文档…'}
                   value={text}
                   onChange={e => setText(e.target.value)}
                   onKeyDown={e => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      void send(current.id, text, false);
+                      void sendMainMessage();
                     }
                   }}
                 />
@@ -1221,7 +1390,7 @@ function App() {
                       <StopIcon size={13} fill="currentColor" aria-hidden="true" />
                     </button>
                   ) : (
-                    <button className="send" disabled={!text.trim() && !images.length} onClick={() => send(current.id, text, false)} title="发送">
+                    <button className="send" disabled={!text.trim() && !images.length} onClick={() => void sendMainMessage()} title="发送">
                       <ArrowUpIcon size={18} aria-hidden="true" />
                     </button>
                   )}
@@ -1235,23 +1404,16 @@ function App() {
 
       {current && (
         <TopologyTreePanel
-          open={navOpen}
-          pinnedOpen={navPinned}
-          onToggleOpen={() => {
-            setNavPinned(p => !p);
-            setNavOpen(o => !o);
-          }}
-          onHoverChange={inside => {
-            if (!navPinned) setNavOpen(inside);
-          }}
+          open={topologyOpen}
+          onClose={() => setTopologyOpen(false)}
           rootTurns={rootTurns}
           tree={current.tree || []}
           metrics={current.harness_metrics}
           activeBranchId={branchId}
-          onSelectRootTurn={userId => {
-            document.getElementById('msg-' + userId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }}
+          activeRootUserId={activeRootUserId}
+          onSelectRootTurn={jumpToRootTurn}
           onSelectBranchNode={jumpToTreeNode}
+          onToggleBranchMemory={(bid, inc) => void toggleBranchMemory(bid, inc)}
           onOpenDistill={openDistillModal}
         />
       )}
@@ -1263,6 +1425,7 @@ function App() {
             y={selection.y}
             kind={selection.kind}
             depthLabel={selection.fromInline ? '次级追问' : '文内提问'}
+            allowCollectQuote={!selection.fromInline}
             busy={!!busy}
             onOpenCustom={() => {
               setAsking(true);
@@ -1277,6 +1440,7 @@ function App() {
             onQuickIntent={(prompt, intent, useCritic, branchKind) => {
               void launchBranchWithQuestion(prompt, { intent, useCritic, branchKind });
             }}
+            onCollectQuote={collectCurrentSelection}
           />
         ) : !selection.fromInline ? (
           <div className="branch-card draft-card" style={{ left: selection.x, top: selection.y }} data-testid="branch-draft-card">
@@ -1320,10 +1484,7 @@ function App() {
           className="branch-card harness-branch-card"
           style={{ left: cardPos.x, top: cardPos.y }}
           onMouseEnter={() => window.clearTimeout(closeTimer.current)}
-          onMouseLeave={() => {
-            setBranchMenuOpen(false);
-            leaveCard();
-          }}
+          onMouseLeave={leaveCard}
           data-testid="active-branch-card"
         >
           <div className="branch-head drag-handle" onPointerDown={e => startDrag(e, 'card')}>
@@ -1338,7 +1499,6 @@ function App() {
                 setBranchId(null);
                 setPinned(false);
                 setPatchProposal(null);
-                setBranchMenuOpen(false);
               }}
               aria-label="关闭文内对话"
             >
@@ -1518,6 +1678,15 @@ function App() {
             setSettings(s);
             setSearch(s.search);
           }}
+        />
+      )}
+
+      {diffViewRev && (
+        <RevisionDiffModal
+          revision={diffViewRev}
+          busy={patching}
+          onUndo={id => void undoMessageRevision(id)}
+          onClose={() => setDiffViewRev(null)}
         />
       )}
 

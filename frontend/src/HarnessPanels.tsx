@@ -7,8 +7,8 @@ import {
   CopyIcon,
   CheckIcon,
   CloseIcon,
-  LayersIcon,
   FileIcon,
+  UndoIcon,
 } from './Icons';
 
 export type SelectionIntentKind = 'formula' | 'code' | 'general';
@@ -24,6 +24,7 @@ export type TreeNodeItem = {
   quote: string;
   resolution_state: 'open' | 'annotated' | 'merged';
   resolution_note: string;
+  include_in_main?: boolean;
   first_question: string;
   latest_answer_preview: string;
   message_count: number;
@@ -65,6 +66,23 @@ export type DocSliceItem = {
   text: string;
 };
 
+export type CollectedQuote = {
+  id: string;
+  sourceConversationId: string;
+  messageId: string;
+  start: number;
+  end: number;
+  quote: string;
+};
+
+export type RevisionDetail = {
+  id: string;
+  branch_id?: string;
+  old_quote: string;
+  new_text: string;
+  summary: string;
+};
+
 export function detectSelectionKind(quote: string, inCodeEl: boolean, inMathEl: boolean): SelectionIntentKind {
   if (inMathEl || /\\[a-zA-Z]+|[∑∫√≈≠≤≥±]|(\b[A-Za-z]_[A-Za-z0-9]+\b)/.test(quote)) return 'formula';
   if (
@@ -82,17 +100,21 @@ export function IntentSelectionToolbar({
   y,
   kind,
   depthLabel,
+  allowCollectQuote,
   busy,
   onOpenCustom,
   onQuickIntent,
+  onCollectQuote,
 }: {
   x: number;
   y: number;
   kind: SelectionIntentKind;
   depthLabel: string;
+  allowCollectQuote: boolean;
   busy: boolean;
   onOpenCustom: () => void;
   onQuickIntent: (prompt: string, intent: string, useCritic?: boolean, branchKind?: string) => void;
+  onCollectQuote: () => void;
 }) {
   const secondary =
     kind === 'formula'
@@ -104,7 +126,7 @@ export function IntentSelectionToolbar({
   return (
     <div
       className="selection-tool intent-bar"
-      style={{ left: Math.max(8, Math.min(window.innerWidth - 220, x)), top: Math.max(8, y) }}
+      style={{ left: Math.max(8, Math.min(window.innerWidth - 280, x)), top: Math.max(8, y) }}
       data-testid="intent-selection-bar"
     >
       <button type="button" className="intent-primary" disabled={busy} onPointerDown={e => e.preventDefault()} onClick={onOpenCustom}>
@@ -120,6 +142,66 @@ export function IntentSelectionToolbar({
       >
         {secondary.label}
       </button>
+      {allowCollectQuote && (
+        <>
+          <span className="intent-divider" aria-hidden="true" />
+          <button
+            type="button"
+            disabled={busy}
+            onPointerDown={e => e.preventDefault()}
+            onClick={onCollectQuote}
+            title="加入跨段引用篮，可再选其他段落一并提问"
+            data-testid="intent-collect-quote-btn"
+          >
+            + 引用
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function QuoteBasketBar({
+  quotes,
+  onLocateQuote,
+  onRemoveQuote,
+  onClearAll,
+  onAskInlineMulti,
+}: {
+  quotes: CollectedQuote[];
+  onLocateQuote: (messageId: string) => void;
+  onRemoveQuote: (id: string) => void;
+  onClearAll: () => void;
+  onAskInlineMulti: () => void;
+}) {
+  if (!quotes.length) return null;
+  return (
+    <div className="quote-basket-bar" data-testid="quote-basket-bar">
+      <div className="quote-basket-head">
+        <span>已选 {quotes.length} 处跨段引用（在下方输入问题即可联合提问）</span>
+        <div className="quote-basket-actions">
+          <button type="button" className="quiet-action-link" onClick={onAskInlineMulti} data-testid="basket-inline-ask-btn">
+            文内联合提问
+          </button>
+          <span className="quiet-action-dot" aria-hidden="true">·</span>
+          <button type="button" className="quiet-action-link" onClick={onClearAll}>
+            清空
+          </button>
+        </div>
+      </div>
+      <div className="quote-chip-list">
+        {quotes.map((q, idx) => (
+          <div className="quote-chip" key={q.id}>
+            <button type="button" className="quote-chip-text" onClick={() => onLocateQuote(q.messageId)} title={q.quote}>
+              <b>引用 {idx + 1}</b>
+              <span>「{q.quote.slice(0, 32)}{q.quote.length > 32 ? '…' : ''}」</span>
+            </button>
+            <button type="button" className="quote-chip-remove" onClick={() => onRemoveQuote(q.id)} aria-label="移除该引用">
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -245,29 +327,31 @@ export type RootTurnItem = {
 
 export function TopologyTreePanel({
   open,
-  pinnedOpen,
-  onToggleOpen,
-  onHoverChange,
+  onClose,
   rootTurns,
   tree,
   metrics,
   activeBranchId,
+  activeRootUserId,
   onSelectRootTurn,
   onSelectBranchNode,
+  onToggleBranchMemory,
   onOpenDistill,
 }: {
   open: boolean;
-  pinnedOpen: boolean;
-  onToggleOpen: () => void;
-  onHoverChange: (inside: boolean) => void;
+  onClose: () => void;
   rootTurns: RootTurnItem[];
   tree: TreeNodeItem[];
   metrics?: HarnessMetrics;
   activeBranchId: string | null;
-  onSelectRootTurn: (userId: string) => void;
+  activeRootUserId: string | null;
+  onSelectRootTurn: (turn: RootTurnItem) => void;
   onSelectBranchNode: (node: TreeNodeItem) => void;
+  onToggleBranchMemory: (branchId: string, include: boolean) => void;
   onOpenDistill: () => void;
 }) {
+  if (!open) return null;
+
   const childrenByParent = new Map<string, TreeNodeItem[]>();
   const l1ByMessage = new Map<string, TreeNodeItem[]>();
   const attachedIds = new Set<string>();
@@ -284,34 +368,55 @@ export function TopologyTreePanel({
     }
   }
 
+  const rememberedCount = tree.filter(n => n.include_in_main || n.resolution_state === 'merged').length;
+
   function renderBranchSubtree(node: TreeNodeItem): React.ReactNode {
     attachedIds.add(node.id);
-    const stateBadge =
-      node.resolution_state === 'merged'
-        ? '已更新'
-        : node.resolution_state === 'annotated'
-          ? '批注'
-          : node.branch_kind === 'critic'
-            ? '复核'
-            : node.depth > 1
-              ? `第${node.depth}层`
-              : '问答';
+    const isMerged = node.resolution_state === 'merged';
+    const isRemembered = Boolean(node.include_in_main) || isMerged;
+    const stateBadge = isMerged
+      ? '已更新'
+      : node.resolution_state === 'annotated'
+        ? '批注'
+        : node.branch_kind === 'critic'
+          ? '复核'
+          : node.depth > 1
+            ? `第${node.depth}层`
+            : '问答';
     const kids = childrenByParent.get(node.id) || [];
+    const quoteClean = node.quote.replace(/\s+/g, ' ').trim();
+
     return (
       <div className="tree-branch-wrap" key={node.id}>
-        <button
-          type="button"
-          className={`tree-node-btn ${activeBranchId === node.id ? 'active' : ''}`}
-          onClick={() => onSelectBranchNode(node)}
-          title={node.quote}
-          data-testid={`topology-node-${node.id}`}
-        >
-          <div className="tree-node-row">
-            <span className={`tree-state-pill state-${node.resolution_state}`}>{stateBadge}</span>
-            <span className="trajectory-text">{node.first_question || node.title}</span>
-          </div>
-          {node.resolution_note && <small className="tree-node-note">{node.resolution_note}</small>}
-        </button>
+        <div className={`tree-node-card ${activeBranchId === node.id ? 'active' : ''}`} data-testid={`topology-node-${node.id}`}>
+          <button
+            type="button"
+            className="tree-node-main-btn"
+            onClick={() => onSelectBranchNode(node)}
+            title={quoteClean ? `定位到原文：「${quoteClean}」` : node.first_question || node.title}
+          >
+            <div className="tree-node-row">
+              <span className={`tree-state-pill state-${node.resolution_state}`}>{stateBadge}</span>
+              <span className="tree-node-title">{node.first_question || node.title}</span>
+            </div>
+            {quoteClean && <div className="tree-node-quote">「{quoteClean}」</div>}
+            {node.resolution_note && <div className="tree-node-note">{node.resolution_note}</div>}
+          </button>
+          <label
+            className={`tree-mem-toggle ${isRemembered ? 'on' : ''}`}
+            title={isMerged ? '已更新至主对话，自动纳入后续参考' : isRemembered ? '已纳入后续主对话参考（点击取消）' : '勾选后，此分支结论将纳入后续主对话参考'}
+            onClick={e => e.stopPropagation()}
+          >
+            <input
+              type="checkbox"
+              checked={isRemembered}
+              disabled={isMerged}
+              onChange={e => onToggleBranchMemory(node.id, e.target.checked)}
+              data-testid={`branch-memory-toggle-${node.id}`}
+            />
+            <span>记住</span>
+          </label>
+        </div>
         {kids.length > 0 && <div className="tree-children">{kids.map(renderBranchSubtree)}</div>}
       </div>
     );
@@ -323,12 +428,13 @@ export function TopologyTreePanel({
       <div className="tree-root-group" key={turn.userId}>
         <button
           type="button"
-          className="tree-root-btn"
-          onClick={() => onSelectRootTurn(turn.userId)}
+          className={`tree-root-btn ${activeRootUserId === turn.userId ? 'active' : ''}`}
+          onClick={() => onSelectRootTurn(turn)}
           title={turn.question}
+          data-testid={`topology-root-${idx}`}
         >
           <span className="tree-root-index">{idx + 1}</span>
-          <span className="trajectory-text">{turn.question}</span>
+          <span className="tree-node-title">{turn.question}</span>
         </button>
         {l1Nodes.length > 0 && <div className="tree-children">{l1Nodes.map(renderBranchSubtree)}</div>}
       </div>
@@ -338,66 +444,122 @@ export function TopologyTreePanel({
   const orphanNodes = tree.filter(n => n.depth === 1 && !attachedIds.has(n.id));
 
   return (
-    <aside
-      className={`trajectory harness-trajectory ${open || pinnedOpen ? 'expanded' : ''}`}
-      onMouseEnter={() => onHoverChange(true)}
-      onMouseLeave={() => onHoverChange(false)}
-      data-testid="topology-tree-aside"
-    >
-      <button
-        type="button"
-        className="trajectory-toggle"
-        onClick={onToggleOpen}
-        aria-label="展开提问导航"
-        title="思考脉络与提问导航"
-      >
-        <LayersIcon size={16} aria-hidden="true" />
-      </button>
-
-      <div className="trajectory-panel harness-tree-panel">
-        <div className="trajectory-title tree-header-bar">
-          <span>思考脉络</span>
-          <div className="tree-header-right">
-            <small>
-              {rootTurns.length} 主问 · {tree.length} 分支
-            </small>
-            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起思考脉络">
-              ×
-            </button>
-          </div>
+    <aside className="topology-sidebar" data-testid="topology-tree-aside" aria-label="思考脉络">
+      <div className="topology-sidebar-head">
+        <div>
+          <strong>思考脉络</strong>
+          <small>
+            {rootTurns.length} 主问 · {tree.length} 分支
+          </small>
         </div>
-
-        {metrics && metrics.branch_count > 0 && (
-          <div className="tree-meta-line" data-testid="harness-metrics-card">
-            已收拢 {metrics.branch_count} 条分支（最深 {metrics.max_depth} 层 · 主线精简 {metrics.saved_percent}%）
-          </div>
-        )}
-
-        <div className="trajectory-list tree-node-list">
-          {rootRendered}
-          {orphanNodes.length > 0 && <div className="tree-children">{orphanNodes.map(renderBranchSubtree)}</div>}
-          {!rootTurns.length && !tree.length && <p className="side-hint">提问后可在这里查看完整脉络并快速跳转。</p>}
-        </div>
-
-        {(rootTurns.length > 0 || tree.length > 0) && (
-          <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
-            <DownloadIcon size={12} /> 导出笔记
-          </button>
-        )}
+        <button type="button" className="tree-collapse-btn" onClick={onClose} title="收起侧栏" aria-label="收起思考脉络">
+          ×
+        </button>
       </div>
+
+      {metrics && metrics.branch_count > 0 && (
+        <div className="topology-summary-strip" data-testid="harness-metrics-card">
+          <span>最深 {metrics.max_depth} 层 · 主线精简 {metrics.saved_percent}%</span>
+          <span>已记住 {rememberedCount} 条</span>
+        </div>
+      )}
+
+      <div className="topology-tree-scroll">
+        {rootRendered}
+        {orphanNodes.length > 0 && <div className="tree-children">{orphanNodes.map(renderBranchSubtree)}</div>}
+        {!rootTurns.length && !tree.length && <p className="side-hint">提问后可在这里查看完整思考脉络，点击任意条目直接定位对应回答。</p>}
+      </div>
+
+      {(rootTurns.length > 0 || tree.length > 0) && (
+        <div className="topology-sidebar-foot">
+          <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
+            <DownloadIcon size={12} /> 导出笔记 (.md)
+          </button>
+        </div>
+      )}
     </aside>
+  );
+}
+
+export function RevisionDiffModal({
+  revision,
+  busy,
+  onUndo,
+  onClose,
+}: {
+  revision: RevisionDetail;
+  busy: boolean;
+  onUndo: (id: string) => void;
+  onClose: () => void;
+}) {
+  const oldLines = revision.old_quote.split('\n');
+  const newLines = revision.new_text.split('\n');
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal diff-view-modal" onMouseDown={e => e.stopPropagation()} data-testid="revision-diff-modal">
+        <div className="modal-heading">
+          <div>
+            <div className="eyebrow">REVISION DIFF</div>
+            <h2>原文修订对比</h2>
+            <p>{revision.summary}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="关闭修订对比">
+            ×
+          </button>
+        </div>
+
+        <div className="diff-compare-grid">
+          <div className="diff-pane old">
+            <div className="diff-pane-title">修改前原片段</div>
+            <pre className="diff-code-lines">
+              {oldLines.map((line, i) => (
+                <div key={i} className="diff-line removed">
+                  <span>−</span>
+                  <code>{line || ' '}</code>
+                </div>
+              ))}
+            </pre>
+          </div>
+          <div className="diff-pane new">
+            <div className="diff-pane-title">修订后内容</div>
+            <pre className="diff-code-lines">
+              {newLines.map((line, i) => (
+                <div key={i} className="diff-line added">
+                  <span>+</span>
+                  <code>{line || ' '}</code>
+                </div>
+              ))}
+            </pre>
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => onUndo(revision.id)}
+            data-testid="diff-modal-undo-btn"
+          >
+            <UndoIcon size={12} style={{ verticalAlign: '-2px', marginRight: '4px' }} /> 撤销此修订
+          </button>
+          <button type="button" className="primary" onClick={onClose}>
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
 export function SourceSliceDrawer({
   docTitle,
-  docType,
   slices,
   highlightLocator,
   onClose,
 }: {
   docTitle: string;
-  docType: string;
+  docType?: string;
   slices: DocSliceItem[];
   highlightLocator?: string;
   onClose: () => void;
