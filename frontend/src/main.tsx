@@ -21,7 +21,6 @@ import {
   PinIcon,
   MergeIcon,
   UndoIcon,
-  ZapIcon,
 } from './Icons';
 import ToolActivity, { type ToolEvent } from './ToolActivity';
 import {
@@ -106,6 +105,8 @@ type Preset = {
   reviewer_model: string;
   base_url: string;
   requires_key: boolean;
+  supports_oauth?: boolean;
+  key_url?: string;
 };
 type Settings = {
   protocol?: string;
@@ -120,8 +121,37 @@ type Settings = {
   search: boolean;
   has_api_key: boolean;
   api_key_length: number;
+  is_configured?: boolean;
   presets?: Preset[];
 };
+
+function isLocalNoKeyUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function startOpenRouterOAuth() {
+  const random = new Uint8Array(32);
+  window.crypto.getRandomValues(random);
+  const verifier = toBase64Url(random);
+  window.sessionStorage.setItem('granuler_or_verifier', verifier);
+  const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = toBase64Url(new Uint8Array(digest));
+  const callbackUrl = `${window.location.origin}${window.location.pathname}`;
+  const url = `https://openrouter.ai/auth?callback_url=${encodeURIComponent(callbackUrl)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`;
+  window.location.assign(url);
+}
 
 const ALLOWED_DOC_EXTS = [
   '.pdf', '.docx', '.md', '.markdown', '.txt', '.py', '.ts', '.tsx', '.js', '.jsx',
@@ -175,7 +205,8 @@ function App() {
     [navOpen, setNavOpen] = useState(false),
     [navPinned, setNavPinned] = useState(false);
   const [settings, setSettings] = useState<Settings>(defaults),
-    [showSettings, setShowSettings] = useState(false);
+    [showSettings, setShowSettings] = useState(false),
+    [settingsHint, setSettingsHint] = useState('');
   const [text, setText] = useState(''),
     [branchText, setBranchText] = useState(''),
     [search, setSearch] = useState(false);
@@ -221,7 +252,7 @@ function App() {
   const drag = useRef<{ kind: 'draft' | 'card'; dx: number; dy: number } | null>(null);
 
   useEffect(() => {
-    setReasoning(/^(granuler-demo-|deepseek-|o[134](?:-|$)|gpt-(?:5|6)(?:[.\-]|$))/i.test(settings.model.trim()));
+    setReasoning(/^(deepseek-|o[134](?:-|$)|gpt-(?:5|6)(?:[.\-]|$))/i.test(settings.model.trim()));
   }, [settings.model]);
 
   useEffect(() => {
@@ -283,9 +314,21 @@ function App() {
   useEffect(() => {
     (async () => {
       try {
-        const s = await api<Settings>('/settings');
-        setSettings({ ...s, api_key: '' });
-        setSearch(s.search);
+        const params = new URLSearchParams(window.location.search);
+        const oauthCode = params.get('code');
+        if (oauthCode) {
+          const verifier = window.sessionStorage.getItem('granuler_or_verifier') || '';
+          window.sessionStorage.removeItem('granuler_or_verifier');
+          window.history.replaceState({}, '', window.location.pathname);
+          const exchanged = await api<Settings>('/auth/openrouter/exchange', json('POST', { code: oauthCode, code_verifier: verifier }));
+          setSettings({ ...exchanged, api_key: '' });
+          setSearch(exchanged.search);
+          setNotice('已通过 OpenRouter 官方入口完成连接');
+        } else {
+          const s = await api<Settings>('/settings');
+          setSettings({ ...s, api_key: '' });
+          setSearch(s.search);
+        }
         await refreshList();
       } catch (e) {
         setError(String(e));
@@ -329,6 +372,19 @@ function App() {
     }
   }, [branch, jumpTarget]);
 
+  const isConfigured = settings.is_configured ?? (settings.has_api_key || isLocalNoKeyUrl(settings.base_url));
+
+  function openSettingsModal(hint = '') {
+    setSettingsHint(hint);
+    setShowSettings(true);
+  }
+
+  function ensureConfigured(): boolean {
+    if (isConfigured) return true;
+    openSettingsModal('请先填写 API Key，或通过 OpenRouter 官方入口登录 / 连接本机 Ollama 后开始对话。');
+    return false;
+  }
+
   function createChat() {
     if (busy) return;
     if (current?.id === 'draft') return;
@@ -342,24 +398,6 @@ function App() {
     setBranchId(null);
     setSelection(null);
     setPatchProposal(null);
-  }
-
-  async function seedDemoShowcase() {
-    if (busy) return;
-    try {
-      setNotice('正在准备免 Key 演示会话…');
-      const res = await api<{ id: string; settings: Settings }>('/demo/seed', json('POST', {}));
-      setSettings({ ...res.settings, api_key: '' });
-      await refreshList();
-      await loadRoot(res.id);
-      setBranch(null);
-      setBranchId(null);
-      setNavPinned(true);
-      setNotice('已加载免 Key 演示会话：试试框选回答中的公式或代码，体验多级追问、交叉挑刺与局部 Diff 合流！');
-    } catch (e) {
-      setError((e as Error).message);
-      setNotice('');
-    }
   }
 
   async function selectChat(id: string) {
@@ -500,6 +538,7 @@ function App() {
   ) {
     const selectedImages = imageOverride ?? (isBranch ? branchImages : images);
     if ((!content.trim() && !selectedImages.length) || busy) return;
+    if (!ensureConfigured()) return;
     const isNew = !isBranch && id === 'draft';
     let liveId = id,
       accepted = !isNew;
@@ -694,6 +733,7 @@ function App() {
 
   async function launchBranchWithQuestion(questionText: string, opts?: { intent?: string; useCritic?: boolean; branchKind?: string }) {
     if (!current || !selection || !questionText.trim()) return;
+    if (!ensureConfigured()) return;
     const selSnap = selection;
     try {
       const result = await api<{ id: string; depth?: number }>(
@@ -734,7 +774,7 @@ function App() {
   }
 
   function rightSafeBound() {
-    return (navPinned || navOpen) && window.innerWidth >= 1020 ? 336 : 16;
+    return navPinned || navOpen ? 316 : 16;
   }
 
   async function openBranch(id: string, el?: HTMLElement | null, pin = false) {
@@ -877,17 +917,7 @@ function App() {
               onClick={() => openDocumentSlices(retrieval.slices![0].document_id, retrieval.slices![0].locator)}
               data-testid="retrieval-trace-chip"
             >
-              <span>🔍 混合检索命中 {retrieval.matched} 段参考切片</span>
-              {retrieval.expanded_terms && retrieval.expanded_terms.length > 0 && (
-                <span>
-                  · 双语扩展：
-                  {retrieval.expanded_terms.slice(0, 4).map(t => (
-                    <code key={t} className="retrieval-term">
-                      {t}
-                    </code>
-                  ))}
-                </span>
-              )}
+              <span>参考已命中 {retrieval.matched} 段文档切片</span>
             </div>
           )}
 
@@ -978,9 +1008,6 @@ function App() {
     branch?.ancestors && branch.ancestors.length > 0
       ? branch.ancestors[branch.ancestors.length - 1].quote
       : current?.branches.find(a => a.id === branchId)?.quote || '';
-  const isDemoProtocol = settings.protocol === 'demo';
-  const metrics = current?.harness_metrics;
-
   return (
     <div className="app">
       <aside className="sidebar">
@@ -988,16 +1015,10 @@ function App() {
           <span className="brand-icon">
             <img src={logo} alt="Granuler 标志" />
           </span>
-          <div>
-            Granuler
-            <small>BRANCHING HARNESS</small>
-          </div>
+          <div>Granuler</div>
         </div>
         <button className="new-chat" onClick={createChat}>
           <PlusIcon size={17} aria-hidden="true" /> 新建对话
-        </button>
-        <button type="button" className="demo-seed-btn" onClick={seedDemoShowcase} data-testid="sidebar-seed-demo">
-          <ZapIcon size={14} /> 加载免 Key 演示会话
         </button>
 
         <div className="section-label">
@@ -1024,14 +1045,14 @@ function App() {
               </button>
             </div>
           ))}
-          {!list.length && <div className="side-hint">你的非线性思考记录会出现在这里</div>}
+          {!list.length && <div className="side-hint">你的阅读记录会出现在这里</div>}
         </div>
 
         {current && (
           <div className="documents">
             <div className="section-label">
-              多源参考材料{' '}
-              <button onClick={() => fileRef.current?.click()} title="上传 PDF / 代码 / Markdown / Word">
+              参考文档{' '}
+              <button onClick={() => fileRef.current?.click()} title="上传 PDF / Word / Markdown / 代码">
                 ＋
               </button>
             </div>
@@ -1042,62 +1063,52 @@ function App() {
               hidden
               onChange={upload}
             />
-            {current.documents.map(d => {
-              const ext = d.filename.includes('.') ? d.filename.split('.').pop() : 'doc';
-              return (
-                <div
-                  className={`doc ${d.status === 'ready' ? 'doc-clickable' : ''}`}
-                  key={d.id}
-                  onClick={() => d.status === 'ready' && openDocumentSlices(d.id)}
-                  title={d.status === 'ready' ? `${d.filename}（点击预览切片）` : d.filename}
-                  data-testid={`doc-item-${d.filename}`}
-                >
-                  <FileIcon size={15} aria-hidden="true" />
-                  <span>{d.filename}</span>
-                  <em className="doc-ext-badge">{ext}</em>
-                  <i>{d.status === 'staged' ? '待发送' : '已就绪'}</i>
-                </div>
-              );
-            })}
+            {current.documents.map(d => (
+              <div
+                className={`doc ${d.status === 'ready' ? 'doc-clickable' : ''}`}
+                key={d.id}
+                onClick={() => d.status === 'ready' && openDocumentSlices(d.id)}
+                title={d.status === 'ready' ? `${d.filename}（点击预览切片）` : d.filename}
+                data-testid={`doc-item-${d.filename}`}
+              >
+                <FileIcon size={15} aria-hidden="true" />
+                <span>{d.filename}</span>
+                <i>{d.status === 'staged' ? '待发送' : '已就绪'}</i>
+              </div>
+            ))}
             {!current.documents.length && (
               <button className="upload" onClick={() => fileRef.current?.click()}>
-                ＋ 上传 PDF / 代码 / MD / Word
+                ＋ 上传 PDF / 文档 / 代码
               </button>
             )}
           </div>
         )}
 
-        <button className="settings-button" onClick={() => setShowSettings(true)}>
-          <GearIcon size={18} aria-hidden="true" /> <span>设置与模型路由</span>
+        <button className="settings-button" onClick={() => openSettingsModal()}>
+          <GearIcon size={18} aria-hidden="true" /> <span>设置</span>
           <ChevronRightIcon size={16} aria-hidden="true" />
         </button>
-        <div className="local-label">● 本地工作空间 · {isDemoProtocol ? '免 Key 演示模式' : '真实模型连接'}</div>
+        <div className="local-label">● 本地工作空间</div>
       </aside>
 
       <main className="main">
         <header>
           <div>
-            <strong>{current?.title_status === 'pending' ? <TitleLoading /> : current?.title || '你的阅读与思考工作台'}</strong>
-            {!current && <small>带分支上下文编排（Harness）的通用大模型工作台</small>}
+            <strong>{current?.title_status === 'pending' ? <TitleLoading /> : current?.title || '你的阅读工作台'}</strong>
+            {!current && <small>一个更从容的阅读与思考空间</small>}
           </div>
           <div className="header-actions">
-            {metrics && metrics.branch_count > 0 && (
-              <span className="header-harness-pill" title="支线问答已与主线隔离，避免长对话上下文污染">
-                ✦ 已省 {metrics.saved_percent}% 主线上下文
-              </span>
-            )}
             {current && current.id !== 'draft' && current.messages.length > 0 && (
               <button type="button" className="header-distill-btn" onClick={openDistillModal} data-testid="header-distill-btn">
-                <SparklesIcon size={14} /> 收束纪要
+                <SparklesIcon size={12} /> 导出纪要
               </button>
             )}
             <span
-              className={`model-pill clickable-pill ${isDemoProtocol ? 'demo-pill' : ''}`}
-              onClick={() => setShowSettings(true)}
-              title="点击切换服务商、异构路由或演示模式"
+              className={`model-pill clickable-pill ${!isConfigured ? 'unconfigured-pill' : ''}`}
+              onClick={() => openSettingsModal()}
+              title={isConfigured ? '点击修改模型与连接设置' : '点击配置 API Key 或通过官方入口登录'}
             >
-              ✦ {isDemoProtocol ? `本地演示 (${settings.model})` : settings.model}
-              {settings.fast_model && settings.fast_model !== settings.model ? ` · 快问:${settings.fast_model}` : ''}
+              ✦ {isConfigured ? settings.model : '配置模型'}
             </span>
           </div>
         </header>
@@ -1119,34 +1130,29 @@ function App() {
             <div className="welcome-icon">
               <img src={logo} alt="" />
             </div>
-            <div className="eyebrow">NON-LINEAR THINKING HARNESS</div>
-            <h1>让每个追问，都有自己的分支与归宿。</h1>
+            <div className="eyebrow">YOUR THINKING SPACE</div>
+            <h1>让每个问题，都有自己的位置。</h1>
             <p>
-              长回复里只卡在一小段？框选代码、公式或观点原地展开多级对话，支持异构模型挑刺、折叠行内批注与局部红绿 Diff 合流改写主文，告别线性滚屏与上下文污染。
+              阅读长篇回答时，框选不理解的内容，在原处展开多级对话，并将关键结论折叠为批注或局部修订回主文。思路不必再被滚动打断。
             </p>
-            <div className="welcome-actions-row">
-              <button className="primary" onClick={createChat}>
-                开始一段新对话 <span>→</span>
-              </button>
-              <button type="button" className="welcome-demo-btn" onClick={seedDemoShowcase} data-testid="welcome-seed-demo">
-                <ZapIcon size={15} /> 免 Key 体验完整示例会话
-              </button>
-            </div>
+            <button className="primary" onClick={createChat}>
+              开始一段新对话 <span>→</span>
+            </button>
             <div className="steps">
-              <div>
+              <div className="steps-clickable" onClick={() => openSettingsModal()} role="button" tabIndex={0}>
                 <b>01</b>
-                <strong>多厂商 / 零配置</strong>
-                <small>兼容 DeepSeek / OpenAI / 通义 / Ollama 及本地演示</small>
+                <strong>配置模型</strong>
+                <small>{isConfigured ? `已连接 ${settings.model}` : '填入 API Key 或通过官方入口登录'}</small>
               </div>
               <div>
                 <b>02</b>
-                <strong>多级面包屑深挖</strong>
-                <small>单卡三级追问 + 意图胶囊 + 换模型交叉挑刺</small>
+                <strong>上传文档</strong>
+                <small>支持 PDF、Word、Markdown 与代码</small>
               </div>
               <div>
                 <b>03</b>
-                <strong>折叠批注 & 局部合流</strong>
-                <small>红绿 Diff 原地修订主回答，一键导出收束纪要</small>
+                <strong>框选追问</strong>
+                <small>原位多级深挖、核验与局部修订</small>
               </div>
             </div>
           </div>
@@ -1157,9 +1163,13 @@ function App() {
                 {!current.messages.length && (
                   <div className="empty-chat">
                     <div className="empty-icon">✦</div>
-                    <h2>今天想深入推敲什么问题？</h2>
-                    <p>可关联左侧 PDF、代码文件（.py/.ts）、Markdown 或 Word，也可直接提问。</p>
-                    <div className="hint-card">小提示：框选回答中的公式、代码块或任意句子，会自动识别意图并开启不污染主线的多级分支。</div>
+                    <h2>今天想读什么，或讨论什么？</h2>
+                    <p>可关联左侧 PDF、Word、Markdown 或代码文件，也可直接提问。</p>
+                    <div className="hint-card">
+                      {isConfigured
+                        ? '小提示：框选长回复中的任意句子，可在原处展开多级追问、存为批注或局部修订。'
+                        : '请先点击右上角「配置模型」，填入 API Key 或通过 OpenRouter 官方入口登录后开始对话。'}
+                    </div>
                   </div>
                 )}
                 {current.messages.map(m => messageView(m))}
@@ -1170,7 +1180,7 @@ function App() {
                 <ImageAttachments files={images} remove={index => setImages(images.filter((_, i) => i !== index))} />
                 <textarea
                   onPaste={e => pasteImages(e, false)}
-                  placeholder="提出你的主线问题（细枝末节可在回复生成后直接框选原位追问）…"
+                  placeholder="输入你的问题…"
                   value={text}
                   onChange={e => setText(e.target.value)}
                   onKeyDown={e => {
@@ -1201,7 +1211,7 @@ function App() {
                   <button
                     className={'search-toggle ' + (reasoning ? 'on' : '')}
                     onClick={() => setReasoning(!reasoning)}
-                    title="开启时请求主线模型的深度思考过程或摘要"
+                    title="开启时请求模型的深度思考过程或摘要"
                   >
                     ✧ 深度思考 {reasoning ? '已开启' : ''}
                   </button>
@@ -1217,11 +1227,7 @@ function App() {
                   )}
                 </div>
               </div>
-              <div className="disclaimer">
-                {isDemoProtocol
-                  ? '当前处于本地免 Key 演示 Harness 模式；在左下角「设置」填入 API Key 或连本机 Ollama 即可切换真实模型。'
-                  : 'AI 生成的内容可能存在错误，可框选可疑句子点击「换模型挑刺」核验。'}
-              </div>
+              <div className="disclaimer">AI 生成的内容可能存在错误，请核对重要结论。</div>
             </div>
           </>
         )}
@@ -1253,7 +1259,7 @@ function App() {
             x={selection.x}
             y={selection.y}
             kind={selection.kind}
-            depthLabel={selection.fromInline ? `↳ 开 L${currentBranchDepth + 1} 深挖` : '✦ 文内提问'}
+            depthLabel={selection.fromInline ? `深入 L${currentBranchDepth + 1}` : '文内提问'}
             busy={!!busy}
             onOpenCustom={() => {
               setAsking(true);
@@ -1317,8 +1323,8 @@ function App() {
           <div className="branch-head drag-handle" onPointerDown={e => startDrag(e, 'card')}>
             <div>
               <span>✦</span>
-              <strong>L{currentBranchDepth} 文内对话</strong>
-              <small>{pinned ? '已固定' : '悬浮预览'} · 拖动可移位</small>
+              <strong>{currentBranchDepth > 1 ? `L${currentBranchDepth} 文内对话` : '文内对话'}</strong>
+              <small>{pinned ? '已固定' : '悬浮预览'}</small>
             </div>
             <button
               onClick={() => {
@@ -1333,14 +1339,14 @@ function App() {
             </button>
           </div>
 
-          {branch.ancestors && branch.ancestors.length > 1 && (
+          {branch.ancestors && branch.ancestors.length > 2 && (
             <div className="branch-breadcrumbs" role="navigation" aria-label="多级对话面包屑" data-testid="branch-breadcrumbs">
               {branch.ancestors.map((crumb, idx) => {
                 const isLast = idx === branch.ancestors!.length - 1;
                 const isRoot = !crumb.parent_id;
                 return (
                   <React.Fragment key={crumb.id}>
-                    {idx > 0 && <span className="crumb-sep">▸</span>}
+                    {idx > 0 && <span className="crumb-sep">/</span>}
                     <button
                       type="button"
                       className={`crumb-btn ${isLast ? 'current' : ''}`}
@@ -1355,7 +1361,7 @@ function App() {
                       }}
                       title={crumb.quote || crumb.label}
                     >
-                      {isRoot ? '主线' : `L${crumb.depth}: ${crumb.label}`}
+                      {isRoot ? '主线' : `L${crumb.depth} ${crumb.label}`}
                     </button>
                   </React.Fragment>
                 );
@@ -1364,7 +1370,6 @@ function App() {
           )}
 
           <div className="branch-quote">{activeQuote}</div>
-          <div className="branch-sub-hint">提示：在下方回复中继续框选任意词句，可在同一张卡内进入 L{currentBranchDepth + 1} 深挖</div>
 
           <div className="branch-messages">{branch.messages.map(m => messageView(m, true))}</div>
 
@@ -1497,7 +1502,11 @@ function App() {
       {showSettings && (
         <SettingsDialog
           settings={settings}
-          close={() => setShowSettings(false)}
+          initialHint={settingsHint}
+          close={() => {
+            setShowSettings(false);
+            setSettingsHint('');
+          }}
           saved={s => {
             setSettings(s);
             setSearch(s.search);
@@ -1545,15 +1554,25 @@ function parseToolEvents(value: Msg['tool_events']): ToolEvent[] {
   }
 }
 
-function SettingsDialog({ settings, close, saved }: { settings: Settings; close: () => void; saved: (s: Settings) => void }) {
+function SettingsDialog({
+  settings,
+  initialHint,
+  close,
+  saved,
+}: {
+  settings: Settings;
+  initialHint?: string;
+  close: () => void;
+  saved: (s: Settings) => void;
+}) {
   const [form, setForm] = useState<Settings>({
-    protocol: settings.protocol || 'responses',
+    protocol: settings.protocol === 'chat_completions' ? 'chat_completions' : 'responses',
     fast_model: settings.fast_model || '',
     reviewer_model: settings.reviewer_model || '',
     ...settings,
     api_key: '',
   });
-  const [status, setStatus] = useState(''),
+  const [status, setStatus] = useState(initialHint || ''),
     [working, setWorking] = useState(false);
 
   async function action(kind: 'save' | 'test' | 'delete') {
@@ -1562,10 +1581,10 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
     try {
       if (kind === 'test') {
         await api('/settings/test', json('POST', form));
-        setStatus(form.protocol === 'demo' ? '本地演示 Harness 就绪，无需 API Key 即可体验全部功能。' : '连接成功，模型可以使用。');
+        setStatus('连接成功，模型可以使用。');
       } else if (kind === 'delete') {
         const s = await api<Settings>('/settings/api-key', { method: 'DELETE' });
-        setForm({ ...form, api_key: '', has_api_key: false, api_key_length: 0 });
+        setForm({ ...form, api_key: '', has_api_key: false, api_key_length: 0, is_configured: s.is_configured });
         saved({ ...s, api_key: '' });
         setStatus('API Key 已删除。');
       } else {
@@ -1582,33 +1601,44 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
   }
 
   const presets: Preset[] = form.presets || [
-    { id: 'deepseek', name: 'DeepSeek', subtitle: '推荐 deepseek-flash', protocol: 'responses', model: 'deepseek-flash', fast_model: 'deepseek-flash', reviewer_model: 'deepseek-flash', base_url: 'https://api.deepseek.com', requires_key: true },
-    { id: 'openai', name: 'OpenAI', subtitle: '使用官方默认地址', protocol: 'responses', model: 'gpt-4.1-mini', fast_model: 'gpt-4.1-mini', reviewer_model: 'gpt-4.1', base_url: '', requires_key: true },
-    { id: 'compatible', name: '通义 / 硅基 / Kimi', subtitle: '标准 Chat Completions (/v1)', protocol: 'chat_completions', model: 'Qwen/Qwen2.5-72B-Instruct', fast_model: 'Qwen/Qwen2.5-7B-Instruct', reviewer_model: 'Qwen/Qwen2.5-72B-Instruct', base_url: 'https://api.siliconflow.cn/v1', requires_key: true },
-    { id: 'ollama', name: '本机 Ollama (免 Key)', subtitle: '本地 127.0.0.1:11434/v1', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
-    { id: 'demo', name: '本地演示 Harness', subtitle: '免 Key 体验全部交互', protocol: 'demo', model: 'granuler-demo-r1', fast_model: 'granuler-demo-flash', reviewer_model: 'granuler-demo-critic', base_url: '', requires_key: false },
+    { id: 'deepseek-responses', name: 'DeepSeek', subtitle: '推荐 deepseek-flash', protocol: 'responses', model: 'deepseek-flash', fast_model: 'deepseek-flash', reviewer_model: 'deepseek-flash', base_url: 'https://api.deepseek.com', requires_key: true, key_url: 'https://platform.deepseek.com/api_keys' },
+    { id: 'openai', name: 'OpenAI', subtitle: '使用官方默认地址', protocol: 'responses', model: 'gpt-4.1-mini', fast_model: 'gpt-4.1-mini', reviewer_model: 'gpt-4.1', base_url: '', requires_key: true, key_url: 'https://platform.openai.com/api-keys' },
+    { id: 'openrouter', name: 'OpenRouter', subtitle: '支持官方登录 · 多模型', protocol: 'chat_completions', model: 'openai/gpt-4.1-mini', fast_model: 'openai/gpt-4.1-mini', reviewer_model: 'anthropic/claude-3.7-sonnet', base_url: 'https://openrouter.ai/api/v1', requires_key: true, supports_oauth: true, key_url: 'https://openrouter.ai/keys' },
+    { id: 'compatible', name: '通义 / 硅基 / Kimi', subtitle: 'Chat Completions (/v1)', protocol: 'chat_completions', model: 'Qwen/Qwen2.5-72B-Instruct', fast_model: 'Qwen/Qwen2.5-7B-Instruct', reviewer_model: 'Qwen/Qwen2.5-72B-Instruct', base_url: 'https://api.siliconflow.cn/v1', requires_key: true, key_url: 'https://cloud.siliconflow.cn/account/ak' },
+    { id: 'ollama', name: '本机 Ollama', subtitle: '127.0.0.1:11434/v1', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
   ];
+  const matchedPreset = presets.find(p => p.base_url === form.base_url && p.protocol === form.protocol);
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
       <div className="modal" onMouseDown={e => e.stopPropagation()}>
         <div className="modal-heading">
           <div>
-            <div className="eyebrow">MULTI-PROVIDER HARNESS</div>
-            <h2>设置与模型路由</h2>
-            <p>支持多厂商协议兼容、主从快慢路由、第二模型挑刺及免 Key 本地演示。</p>
+            <div className="eyebrow">SETTINGS</div>
+            <h2>模型与连接设置</h2>
+            <p>需配置厂商 API Key、通过 OpenRouter 官方入口登录，或连接本机 Ollama 后使用。</p>
           </div>
           <button onClick={close}>×</button>
         </div>
 
+        <div className="oauth-entry-card">
+          <div>
+            <strong>官方入口一键登录（OpenRouter）</strong>
+            <small>跳转官方授权页自动获取专属密钥，支持 GPT / Claude / DeepSeek 等多模型</small>
+          </div>
+          <button type="button" className="oauth-login-btn" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
+            官方登录 →
+          </button>
+        </div>
+
         <div className="form-group">
-          <label>服务商快捷预设</label>
+          <label>服务商预设</label>
           <div className="provider-options preset-grid">
             {presets.map(p => (
               <button
                 key={p.id}
                 type="button"
-                className={form.protocol === p.protocol && form.model === p.model ? 'active' : ''}
+                className={form.protocol === p.protocol && form.base_url === p.base_url && form.model === p.model ? 'active' : ''}
                 onClick={() =>
                   setForm({
                     ...form,
@@ -1639,15 +1669,20 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
             >
               Chat Completions (/v1)
             </button>
-            <button type="button" className={form.protocol === 'demo' ? 'active' : ''} onClick={() => setForm({ ...form, protocol: 'demo' })}>
-              免 Key 演示模式
-            </button>
           </div>
         </div>
 
         <div className="form-group">
           <label>
-            API Key <span>{form.protocol === 'demo' ? '演示模式免填' : form.has_api_key ? '已配置' : '未配置'}</span>
+            <span>API Key</span>
+            <span>
+              {form.has_api_key ? '已配置' : isLocalNoKeyUrl(form.base_url) ? '本机服务免填' : '必填'}
+              {matchedPreset?.key_url && (
+                <a className="key-console-link" href={matchedPreset.key_url} target="_blank" rel="noreferrer">
+                  获取官方 Key ↗
+                </a>
+              )}
+            </span>
           </label>
           <div className="key-input">
             <input
@@ -1674,12 +1709,11 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
               </button>
             )}
           </div>
-          <small>连接本机 Ollama (127.0.0.1:11434) 或开启免 Key 演示模式时无需填写密钥。</small>
         </div>
 
         <div className="form-group">
-          <label>主线模型名称</label>
-          <input value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash、gpt-4.1-mini 或 qwen2.5:7b" />
+          <label>模型名称</label>
+          <input value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash、gpt-4.1-mini" />
         </div>
 
         <div className="form-group">
@@ -1690,7 +1724,7 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
         </div>
 
         <details className="routing-subbox">
-          <summary>⚡ Harness 异构模型路由（文内快问 / 交叉挑刺）</summary>
+          <summary>进阶：文内快问与核验模型路由（可选）</summary>
           <div className="routing-grid">
             <div className="form-group" style={{ marginTop: 0 }}>
               <label>文内快问模型</label>
@@ -1701,18 +1735,18 @@ function SettingsDialog({ settings, close, saved }: { settings: Settings; close:
               />
             </div>
             <div className="form-group" style={{ marginTop: 0 }}>
-              <label>交叉挑刺模型</label>
+              <label>核验审稿模型</label>
               <input
                 value={form.reviewer_model || ''}
                 onChange={e => setForm({ ...form, reviewer_model: e.target.value })}
-                placeholder="点「换模型挑刺」时调用"
+                placeholder="点「换模型核验」时调用"
               />
             </div>
           </div>
         </details>
 
         <label className="check">
-          <input type="checkbox" checked={form.search} onChange={e => setForm({ ...form, search: e.target.checked })} /> 默认启用联网搜索（Responses 协议下生效）
+          <input type="checkbox" checked={form.search} onChange={e => setForm({ ...form, search: e.target.checked })} /> 默认启用联网搜索（Responses 协议生效）
         </label>
 
         {status && <div className="settings-status">{status}</div>}

@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
 import MarkdownMessage from './MarkdownMessage';
 import {
-  BranchIcon,
   MergeIcon,
   PinIcon,
   CriticIcon,
   SparklesIcon,
   FormulaIcon,
   BugIcon,
-  CodeIcon,
   DownloadIcon,
   CopyIcon,
   CheckIcon,
@@ -104,11 +102,11 @@ export function IntentSelectionToolbar({
   return (
     <div
       className="selection-tool intent-bar"
-      style={{ left: Math.max(8, Math.min(window.innerWidth - 440, x)), top: Math.max(8, y) }}
+      style={{ left: Math.max(8, Math.min(window.innerWidth - 360, x)), top: Math.max(8, y) }}
       data-testid="intent-selection-bar"
     >
       <button type="button" className="intent-primary" disabled={busy} onPointerDown={e => e.preventDefault()} onClick={onOpenCustom}>
-        <SparklesIcon size={13} /> {depthLabel}
+        <SparklesIcon size={12} /> {depthLabel}
       </button>
 
       {kind === 'formula' && (
@@ -116,33 +114,23 @@ export function IntentSelectionToolbar({
           type="button"
           disabled={busy}
           onPointerDown={e => e.preventDefault()}
-          onClick={() => onQuickIntent('请拆解这段公式中每个符号的含义、单位与直觉推导过程', 'formula', false, 'formula')}
+          onClick={() => onQuickIntent('请拆解这段公式中每个符号的含义与推导过程', 'formula', false, 'formula')}
           data-testid="intent-formula-btn"
         >
-          <FormulaIcon size={13} /> 拆解符号与推导
+          <FormulaIcon size={12} /> 拆解公式
         </button>
       )}
 
       {kind === 'code' && (
-        <>
-          <button
-            type="button"
-            disabled={busy}
-            onPointerDown={e => e.preventDefault()}
-            onClick={() => onQuickIntent('检查这段代码在高并发、边界输入或异常情况下的潜在 Bug 与改进写法', 'code_bug', false, 'code_bug')}
-            data-testid="intent-code-bug-btn"
-          >
-            <BugIcon size={13} /> 查并发/边界 Bug
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onPointerDown={e => e.preventDefault()}
-            onClick={() => onQuickIntent('逐行讲清楚这段代码的执行流程与设计意图', 'explain', false, 'ask')}
-          >
-            <CodeIcon size={13} /> 逐行讲透
-          </button>
-        </>
+        <button
+          type="button"
+          disabled={busy}
+          onPointerDown={e => e.preventDefault()}
+          onClick={() => onQuickIntent('检查这段代码在边界输入、并发或异常情况下的潜在问题与改进写法', 'code_bug', false, 'code_bug')}
+          data-testid="intent-code-bug-btn"
+        >
+          <BugIcon size={12} /> 检查代码
+        </button>
       )}
 
       {kind === 'general' && (
@@ -152,19 +140,18 @@ export function IntentSelectionToolbar({
           onPointerDown={e => e.preventDefault()}
           onClick={() => onQuickIntent('用直观通俗的例子解释这段话的核心意思与前提条件', 'explain', false, 'ask')}
         >
-          <ZapIcon size={13} /> 通俗举例拆解
+          <ZapIcon size={12} /> 通俗解释
         </button>
       )}
 
       <button
         type="button"
-        className="intent-critic"
         disabled={busy}
         onPointerDown={e => e.preventDefault()}
-        onClick={() => onQuickIntent('⚖️ 交叉核验：请独立审视这段表述是否存在隐含前提遗漏、漏洞或不严谨之处', 'critic', true, 'critic')}
+        onClick={() => onQuickIntent('交叉核验：请独立审视这段表述是否存在隐含前提遗漏、漏洞或不严谨之处', 'critic', true, 'critic')}
         data-testid="intent-critic-btn"
       >
-        <CriticIcon size={13} /> 换模型挑刺
+        <CriticIcon size={12} /> 换模型核验
       </button>
     </div>
   );
@@ -208,10 +195,10 @@ export function BranchResolutionBar({
       <div className="patch-diff-box" data-testid="patch-diff-preview">
         <div className="patch-diff-head">
           <span>
-            <MergeIcon size={13} /> 局部修订主回答预览（仅替换锚定片段，不污染主线历史）
+            <MergeIcon size={12} /> 局部修订预览
           </span>
           <button type="button" onClick={onCancelPatch} aria-label="关闭修订预览">
-            <CloseIcon size={14} />
+            <CloseIcon size={13} />
           </button>
         </div>
         <div className="diff-old-block" title="原片段">
@@ -221,7 +208,7 @@ export function BranchResolutionBar({
         <div className="diff-new-block">
           <span className="diff-sign">+</span>
           <textarea
-            rows={Math.min(7, Math.max(2, editedText.split('\n').length))}
+            rows={Math.min(6, Math.max(2, editedText.split('\n').length))}
             value={editedText}
             onChange={e => setEditedText(e.target.value)}
             aria-label="修订后的替换内容"
@@ -231,7 +218,7 @@ export function BranchResolutionBar({
           <input
             value={editedSummary}
             onChange={e => setEditedSummary(e.target.value)}
-            placeholder="注入主线记忆的一句话摘要…"
+            placeholder="一句话修订说明…"
             aria-label="合流摘要"
           />
           <button type="button" className="secondary compact-btn" onClick={onCancelPatch}>
@@ -244,7 +231,7 @@ export function BranchResolutionBar({
             onClick={() => onApplyPatch(editedText, editedSummary)}
             data-testid="confirm-apply-patch"
           >
-            <CheckIcon size={13} /> 确认替换
+            <CheckIcon size={12} /> 应用替换
           </button>
         </div>
       </div>
@@ -258,26 +245,25 @@ export function BranchResolutionBar({
         className={`res-btn ${resolutionState === 'annotated' ? 'done' : ''}`}
         disabled={busy}
         onClick={onFoldAnnotate}
-        title="浓缩为一句小批注挂在原句旁，零主线 Token 占用"
+        title="浓缩为一句批注挂在原句旁，不占用主线上下文"
         data-testid="fold-annotation-btn"
       >
         <PinIcon size={12} />
-        <span>{resolutionState === 'annotated' ? '已折叠批注（更新）' : '折叠为行内批注'}</span>
+        <span>{resolutionState === 'annotated' ? '已存批注' : '存为批注'}</span>
       </button>
       <button
         type="button"
-        className={`res-btn merge ${resolutionState === 'merged' ? 'done' : ''}`}
+        className={`res-btn ${resolutionState === 'merged' ? 'done' : ''}`}
         disabled={busy}
         onClick={onProposePatch}
-        title="根据分支讨论生成局部红绿 Diff，原地修正上级回复"
+        title="根据分支结论生成局部修订，原地替换上级片段"
         data-testid="propose-patch-btn"
       >
         <MergeIcon size={12} />
-        <span>{resolutionState === 'merged' ? '已合流修订（再次生成）' : '合流局部修订'}</span>
+        <span>{resolutionState === 'merged' ? '已合流修订' : '局部修订'}</span>
       </button>
       {resolutionNote && (
         <span className="res-note-hint" title={resolutionNote}>
-          {resolutionState === 'merged' ? '🔀 ' : '📌 '}
           {resolutionNote}
         </span>
       )}
@@ -308,7 +294,6 @@ export function TopologyTreePanel({
   onSelectBranchNode: (node: TreeNodeItem) => void;
   onOpenDistill: () => void;
 }) {
-  // Order tree hierarchically (DFS by parent_id)
   const ordered: TreeNodeItem[] = [];
   const childrenMap = new Map<string, TreeNodeItem[]>();
   for (const node of tree) {
@@ -324,7 +309,6 @@ export function TopologyTreePanel({
     }
   }
   visit('__root__');
-  // Append any remaining nodes whose parent wasn't visited
   for (const item of tree) {
     if (!ordered.some(o => o.id === item.id)) ordered.push(item);
   }
@@ -340,40 +324,28 @@ export function TopologyTreePanel({
         type="button"
         className="trajectory-toggle"
         onClick={onToggleOpen}
-        aria-label="展开提问导航"
-        title="思考拓扑树与 Harness 统计"
+        aria-label="展开对话脉络"
+        title="对话脉络与分支树"
       >
-        <LayersIcon size={17} aria-hidden="true" />
-        <span>思考树 {tree.length ? `(${tree.length})` : ''}</span>
+        <LayersIcon size={16} aria-hidden="true" />
       </button>
 
       <div className="trajectory-panel harness-tree-panel">
         <div className="trajectory-title tree-header-bar">
-          <span>✦ 思考拓扑树</span>
+          <span>对话脉络</span>
           <div className="tree-header-right">
             <small>
               {navCount} 问 · {tree.length} 分支
             </small>
-            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起思考树" aria-label="收起思考树">
-              收起 ▸
+            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起对话脉络">
+              ×
             </button>
           </div>
         </div>
 
-        {metrics && (
-          <div className="harness-meter-card" data-testid="harness-metrics-card">
-            <div className="meter-top">
-              <span>Harness 上下文净化</span>
-              <strong>{metrics.saved_percent > 0 ? `省 ${metrics.saved_percent}%` : '主线纯净'}</strong>
-            </div>
-            <div className="meter-bar">
-              <div className="meter-fill" style={{ width: `${Math.min(100, Math.max(8, metrics.saved_percent || 12))}%` }} />
-            </div>
-            <div className="meter-stats">
-              <span>主线 {metrics.main_chars} 字</span>
-              <span>已隔离支线 {metrics.isolated_branch_chars} 字</span>
-              <span>最深 L{metrics.max_depth || 0}</span>
-            </div>
+        {metrics && metrics.branch_count > 0 && (
+          <div className="tree-meta-line" data-testid="harness-metrics-card">
+            已隔离 {metrics.saved_percent}% 支线上下文 · 最深 L{metrics.max_depth}
           </div>
         )}
 
@@ -381,18 +353,18 @@ export function TopologyTreePanel({
           {ordered.map(node => {
             const stateBadge =
               node.resolution_state === 'merged'
-                ? '🔀 已合流'
+                ? '已修订'
                 : node.resolution_state === 'annotated'
-                  ? '📌 已批注'
+                  ? '批注'
                   : node.branch_kind === 'critic'
-                    ? '⚖️ 挑刺'
+                    ? '核验'
                     : `L${node.depth}`;
             return (
               <button
                 type="button"
                 key={node.id}
-                className={`tree-node-btn depth-${Math.min(4, node.depth)} ${activeBranchId === node.id ? 'active' : ''}`}
-                style={{ paddingLeft: `${10 + (node.depth - 1) * 16}px` }}
+                className={`tree-node-btn ${activeBranchId === node.id ? 'active' : ''}`}
+                style={{ paddingLeft: `${10 + (node.depth - 1) * 14}px` }}
                 onClick={() => onSelectBranchNode(node)}
                 title={node.quote}
                 data-testid={`topology-node-${node.id}`}
@@ -405,12 +377,12 @@ export function TopologyTreePanel({
               </button>
             );
           })}
-          {!ordered.length && <p className="side-hint">框选长回答中的任意片段发起文内提问，这里会实时生长出多级思考树。</p>}
+          {!ordered.length && <p className="side-hint">框选回答中的片段即可展开多级文内分支。</p>}
         </div>
 
         {tree.length > 0 && (
           <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
-            <SparklesIcon size={13} /> 一键收束本轮探索纪要
+            <DownloadIcon size={12} /> 导出探索纪要 (.md)
           </button>
         )}
       </div>
@@ -436,12 +408,12 @@ export function SourceSliceDrawer({
       <div className="modal slice-drawer-modal" onMouseDown={e => e.stopPropagation()} data-testid="source-slice-modal">
         <div className="modal-heading">
           <div>
-            <div className="eyebrow">SOURCE GROUNDING · {docType.toUpperCase()}</div>
+            <div className="eyebrow">DOCUMENT · {docType.toUpperCase()}</div>
             <h2>
-              <FileIcon size={18} style={{ verticalAlign: '-3px', marginRight: '6px' }} />
+              <FileIcon size={17} style={{ verticalAlign: '-3px', marginRight: '6px' }} />
               {docTitle}
             </h2>
-            <p>共提取 {slices.length} 个参考片段，模型回答时按双语混合检索动态注入。</p>
+            <p>已提取 {slices.length} 个文本切片，回答时自动按相关性检索引用。</p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭原文预览">
             ×
@@ -454,7 +426,7 @@ export function SourceSliceDrawer({
               <div key={s.id} className={`slice-card ${highlighted ? 'highlighted' : ''}`}>
                 <div className="slice-head">
                   <strong>{s.locator}</strong>
-                  <span>{s.text.length} 字符</span>
+                  <span>{s.text.length} 字</span>
                 </div>
                 <pre className="slice-pre">{s.text}</pre>
               </div>
@@ -505,13 +477,13 @@ export function SessionDistillModal({
       <div className="modal distill-modal" onMouseDown={e => e.stopPropagation()} data-testid="distill-modal">
         <div className="modal-heading">
           <div>
-            <div className="eyebrow">HARNESS KNOWLEDGE DISTILLATION</div>
-            <h2>✦ 探索收束纪要</h2>
+            <div className="eyebrow">EXPORT NOTES</div>
+            <h2>导出探索纪要</h2>
             <p>
-              已自动整合主线回答、已合流局部修订及 {metrics?.branch_count || 0} 个多级文内分支结论（节省上下文 {metrics?.saved_percent || 0}%）。
+              已整合主线问答、局部修订与 {metrics?.branch_count || 0} 个文内分支结论。
             </p>
           </div>
-          <button type="button" onClick={onClose} aria-label="关闭收束弹窗">
+          <button type="button" onClick={onClose} aria-label="关闭导出弹窗">
             ×
           </button>
         </div>
@@ -519,18 +491,18 @@ export function SessionDistillModal({
         <div className="distill-toolbar">
           <div className="distill-tabs">
             <button type="button" className={!rawMode ? 'active' : ''} onClick={() => setRawMode(false)}>
-              渲染预览
+              预览
             </button>
             <button type="button" className={rawMode ? 'active' : ''} onClick={() => setRawMode(true)}>
-              Markdown 源码
+              Markdown
             </button>
           </div>
           <div className="distill-actions">
             <button type="button" className="secondary compact-btn" onClick={copyAll}>
-              {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />} {copied ? '已复制' : '复制全文'}
+              {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />} {copied ? '已复制' : '复制'}
             </button>
             <button type="button" className="primary compact-btn" onClick={downloadMd} data-testid="download-distill-md">
-              <DownloadIcon size={13} /> 下载 .md
+              <DownloadIcon size={12} /> 下载 .md
             </button>
           </div>
         </div>

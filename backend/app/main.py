@@ -7,7 +7,9 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
+from urllib.request import Request as UrlRequest, urlopen
 
 import fitz
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
@@ -21,10 +23,9 @@ from backend.app.harness import (
     compress_branch_turn_summary,
     compute_harness_metrics,
     flatten_input_for_chat_completions,
-    generate_demo_reply,
     parse_document_bytes,
     retrieve_chunks_hybrid,
-    synthesize_demo_patch,
+    summarize_branch_fallback,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -152,6 +153,10 @@ def is_local_no_key_url(base_url: str) -> bool:
 
 def public_settings(s):
     protocol = s.get('protocol', 'responses')
+    if protocol not in ('responses', 'chat_completions'):
+        protocol = 'responses'
+    base_url = s.get('base_url', '')
+    has_key = bool(s.get('api_key'))
     return {
         'protocol': protocol,
         'model': s.get('model', 'gpt-4.1-mini'),
@@ -159,24 +164,22 @@ def public_settings(s):
         'reviewer_model': s.get('reviewer_model', ''),
         'reviewer_base_url': s.get('reviewer_base_url', ''),
         'has_reviewer_key': bool(s.get('reviewer_api_key')),
-        'base_url': s.get('base_url', ''),
+        'base_url': base_url,
         'search': s.get('search', False),
-        'has_api_key': bool(s.get('api_key')),
+        'has_api_key': has_key,
         'api_key_length': len(s.get('api_key', '')),
+        'is_configured': has_key or is_local_no_key_url(base_url),
         'presets': PROVIDER_PRESETS,
     }
 
 
 def client(s, for_reviewer: bool = False):
-    protocol = s.get('protocol', 'responses')
-    if protocol == 'demo':
-        return None
     base_url = (s.get('reviewer_base_url') if for_reviewer and s.get('reviewer_base_url') else s.get('base_url')) or ''
     key = (s.get('reviewer_api_key') if for_reviewer and s.get('reviewer_api_key') else s.get('api_key')) or ''
     if not key and is_local_no_key_url(base_url):
         key = 'ollama-local'
     if not key:
-        raise HTTPException(400, '请先在设置中配置 API Key（或在设置中切换为「本地演示 Harness」/ 本机 Ollama）')
+        raise HTTPException(400, '请先在设置中配置 API Key，或通过 OpenRouter 官方入口登录 / 连接本机 Ollama')
     return OpenAI(api_key=key, base_url=base_url or None, timeout=90)
 
 
@@ -229,6 +232,11 @@ class ApplyPatchIn(BaseModel):
     summary: str = ''
 
 
+class OpenRouterExchangeIn(BaseModel):
+    code: str
+    code_verifier: str = ''
+
+
 @app.get('/api/settings')
 def get_settings():
     return public_settings(settings())
@@ -238,7 +246,7 @@ def get_settings():
 def put_settings(body: Settings):
     if not body.model.strip():
         raise HTTPException(400, '请输入模型名称')
-    if body.protocol not in ('responses', 'chat_completions', 'demo'):
+    if body.protocol not in ('responses', 'chat_completions'):
         raise HTTPException(400, '不支持的协议类型')
     prev = settings()
     s = body.model_dump()
@@ -259,11 +267,11 @@ def delete_key():
 
 @app.post('/api/settings/test')
 def test_settings(body: Settings):
+    if body.protocol not in ('responses', 'chat_completions'):
+        raise HTTPException(400, '不支持的协议类型')
     prev = settings()
     s = body.model_dump()
     s['api_key'] = body.api_key.strip() or prev.get('api_key', '')
-    if s['protocol'] == 'demo':
-        return {'ok': True, 'mode': 'demo'}
     try:
         sdk = client(s)
         if s['protocol'] == 'chat_completions':
@@ -279,6 +287,54 @@ def test_settings(body: Settings):
         raise
     except Exception as e:
         raise HTTPException(400, str(e))
+
+
+def exchange_openrouter_code(code: str, code_verifier: str) -> str:
+    payload = {'code': code}
+    if code_verifier:
+        payload['code_verifier'] = code_verifier
+        payload['code_challenge_method'] = 'S256'
+    req = UrlRequest(
+        'https://openrouter.ai/api/v1/auth/keys',
+        data=json.dumps(payload).encode('utf-8'),
+        headers={'Content-Type': 'application/json', 'Accept': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+    except HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='ignore')[:200]
+        raise HTTPException(400, f'OpenRouter 授权换取密钥失败：{detail or exc.reason}') from exc
+    except URLError as exc:
+        raise HTTPException(400, f'无法连接 OpenRouter 授权服务：{exc.reason}') from exc
+    key = str(data.get('key') or '').strip()
+    if not key:
+        raise HTTPException(400, 'OpenRouter 未返回有效密钥，请重试登录')
+    return key
+
+
+@app.post('/api/auth/openrouter/exchange')
+def openrouter_oauth_exchange(body: OpenRouterExchangeIn):
+    code = body.code.strip()
+    if not code:
+        raise HTTPException(400, '缺少授权码')
+    api_key = exchange_openrouter_code(code, body.code_verifier.strip())
+    prev = settings()
+    prev_model = prev.get('model', '')
+    next_model = prev_model if '/' in prev_model else 'openai/gpt-4.1-mini'
+    s = {
+        **prev,
+        'protocol': 'chat_completions',
+        'base_url': 'https://openrouter.ai/api/v1',
+        'model': next_model,
+        'fast_model': prev.get('fast_model', '') if '/' in prev.get('fast_model', '') else 'openai/gpt-4.1-mini',
+        'reviewer_model': prev.get('reviewer_model', '') if '/' in prev.get('reviewer_model', '') else 'anthropic/claude-3.7-sonnet',
+        'api_key': api_key,
+        'search': bool(prev.get('search', False)),
+    }
+    CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
+    return public_settings(s)
 
 
 @app.get('/api/conversations')
@@ -426,10 +482,7 @@ def rename_conversation(id: str, body: RenameIn):
 
 def generate_title(sdk, model, conversation_id, question, protocol='responses'):
     try:
-        if sdk is None or protocol == 'demo':
-            clean_q = ' '.join(question.split()).strip(' "\'“”‘’《》#？?')
-            title = (clean_q[:16] if clean_q else '新探索会话')
-        elif protocol == 'chat_completions':
+        if protocol == 'chat_completions':
             res = sdk.chat.completions.create(
                 model=model,
                 messages=[{
@@ -608,8 +661,6 @@ async def parse_images(files: list[UploadFile]):
 
 
 def supports_images(model: str, protocol: str = 'responses'):
-    if protocol == 'demo':
-        return True
     low = model.lower().strip()
     if low in ('deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'):
         return True
@@ -922,27 +973,7 @@ def send_message_impl(id: str, body: MessageIn, draft_documents=None, images=Non
             if truncated:
                 yield 'data: ' + json.dumps({'type': 'notice', 'message': '部分较早的对话或图片未包含在本次请求中。'}, ensure_ascii=False) + '\n\n'
 
-            if protocol == 'demo':
-                demo_reasoning, demo_body = generate_demo_reply(
-                    question=body.content,
-                    is_branch=is_branch,
-                    depth=depth,
-                    anchor_quote=anchor_quote,
-                    intent=body.intent,
-                    is_critic=is_critic,
-                    doc_meta=doc_meta,
-                )
-                if body.reasoning and demo_reasoning:
-                    reasoning = demo_reasoning
-                    reasoning_kind = 'content'
-                    yield 'data: ' + json.dumps({'type': 'reasoning', 'text': demo_reasoning, 'kind': 'content'}, ensure_ascii=False) + '\n\n'
-                    time.sleep(0.03)
-                text = demo_body
-                for start in range(0, len(text), 48):
-                    yield 'data: ' + json.dumps({'type': 'delta', 'text': text[start:start + 48]}, ensure_ascii=False) + '\n\n'
-                    time.sleep(0.012)
-
-            elif protocol == 'chat_completions':
+            if protocol == 'chat_completions':
                 chat_msgs = flatten_input_for_chat_completions(context)
                 stream = sdk.chat.completions.create(model=active_model, messages=chat_msgs, stream=True)
                 for chunk in stream:
@@ -1095,7 +1126,7 @@ def annotate_branch(branch_id: str, body: AnnotateIn):
         bmsgs = rows(c.execute('SELECT role,content FROM messages WHERE conversation_id=? AND status=? ORDER BY rowid', (branch_id, 'complete')))
         note = body.note.strip()
         if not note:
-            synth = synthesize_demo_patch(anc['quote'] if anc else '', bmsgs)
+            synth = summarize_branch_fallback(anc['quote'] if anc else '', bmsgs)
             note = synth['annotation']
         note = note[:140]
         c.execute("UPDATE conversations SET resolution_state='annotated', resolution_note=? WHERE id=?", (note, branch_id))
@@ -1106,6 +1137,7 @@ def annotate_branch(branch_id: str, body: AnnotateIn):
 def propose_branch_patch(branch_id: str):
     s = settings()
     protocol = s.get('protocol', 'responses')
+    sdk = client(s)
     with db() as c:
         ensure_schema(c)
         br = convo(c, branch_id)
@@ -1119,18 +1151,6 @@ def propose_branch_patch(branch_id: str):
             raise HTTPException(404, '未找到关联的上级消息')
         bmsgs = rows(c.execute('SELECT role,content FROM messages WHERE conversation_id=? AND status=? ORDER BY rowid', (branch_id, 'complete')))
 
-    if protocol == 'demo' or not s.get('api_key') and not is_local_no_key_url(s.get('base_url', '')):
-        synth = synthesize_demo_patch(anc['quote'], bmsgs)
-        return {
-            'branch_id': branch_id,
-            'source_message_id': src_msg['id'],
-            'old_quote': anc['quote'],
-            'proposed_text': synth['replacement'],
-            'summary': synth['summary'],
-        }
-
-    # Live model synthesis of localized replacement
-    sdk = client(s)
     model_name = s.get('fast_model') or s.get('model', 'gpt-4.1-mini')
     discussion = '\n'.join(f"{m['role']}: {m['content']}" for m in bmsgs[-6:])
     prompt = (
@@ -1157,7 +1177,7 @@ def propose_branch_patch(branch_id: str):
         if not proposed:
             raise ValueError('empty patch')
     except Exception:
-        synth = synthesize_demo_patch(anc['quote'], bmsgs)
+        synth = summarize_branch_fallback(anc['quote'], bmsgs)
         proposed, summary = synth['replacement'], synth['summary']
 
     return {
@@ -1249,135 +1269,3 @@ def distill_conversation(id: str):
         tree_nodes, metrics = build_conversation_tree_and_metrics(c, root['id'])
         md = compile_distilled_markdown(root, root_messages, tree_nodes, docs, metrics)
         return {'title': root['title'], 'markdown': md, 'metrics': metrics}
-
-
-@app.post('/api/demo/seed')
-def seed_demo_showcase():
-    s = settings()
-    if not s.get('api_key'):
-        s.update({
-            'protocol': 'demo',
-            'model': 'granuler-demo-r1',
-            'fast_model': 'granuler-demo-flash',
-            'reviewer_model': 'granuler-demo-critic',
-            'base_url': '',
-        })
-        CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
-
-    with db() as c:
-        ensure_schema(c)
-        existing = c.execute("SELECT id FROM conversations WHERE title='分布式网关限流器设计（Harness 示例）' AND parent_id IS NULL LIMIT 1").fetchone()
-        if existing:
-            return {'id': existing['id'], 'settings': public_settings(s)}
-
-        root_id = uid()
-        c.execute(
-            "INSERT INTO conversations(id,root_id,title,title_status,depth) VALUES(?,?,?,?,0)",
-            (root_id, root_id, '分布式网关限流器设计（Harness 示例）', 'ready'),
-        )
-
-        # Attach 2 multi-format reference files (.py and .md)
-        py_code = (
-            "import time\n\n"
-            "class RedisTokenBucket:\n"
-            "    \"\"\"Gateway distributed rate limiter middleware.\"\"\"\n"
-            "    def __init__(self, redis_cli, rate: float, capacity: int):\n"
-            "        self.redis = redis_cli\n"
-            "        self.rate = rate\n"
-            "        self.capacity = capacity\n\n"
-            "    def allow_request(self, key: str) -> bool:\n"
-            "        now = time.time()\n"
-            "        # WARNING: Non-atomic read-modify-write across Redis RTT!\n"
-            "        state = self.redis.hgetall(key)\n"
-            "        tokens = float(state.get('tokens', self.capacity))\n"
-            "        last_ts = float(state.get('ts', now))\n"
-            "        tokens = min(self.capacity, tokens + max(0.0, now - last_ts) * self.rate)\n"
-            "        if tokens < 1.0:\n"
-            "            return False\n"
-            "        self.redis.hset(key, mapping={'tokens': tokens - 1.0, 'ts': now})\n"
-            "        return True\n"
-        ).encode('utf-8')
-        md_spec = (
-            "# 网关限流技术规范 v2\n\n"
-            "## 1. 性能与原子性指标\n"
-            "网关峰值流量达 80,000 QPS，多实例共享 Redis 分片时，所有配额扣减必须具备单步原子性，严禁出现跨 RTT 的先读后写竞态。\n\n"
-            "## 2. 容灾降级\n"
-            "当 Redis 响应延迟连续 3 次超过 15ms 时，自动降级为单机内存滑动窗口（配额按活跃实例数 N 均分），每 5 秒探活恢复。\n"
-        ).encode('utf-8')
-        save_document(c, root_id, parse_document_bytes('rate_limiter.py', py_code))
-        save_document(c, root_id, parse_document_bytes('architecture_spec.md', md_spec))
-
-        _, doc_meta = document_context_with_meta(c, root_id, '限流 并发 容灾')
-        demo_reasoning, demo_body = generate_demo_reply(
-            question='结合参考代码与架构规范，给出分布式网关令牌桶限流器的数学模型与 Redis 实现方案',
-            is_branch=False,
-            depth=0,
-            anchor_quote='',
-            intent='',
-            is_critic=False,
-            doc_meta=doc_meta,
-        )
-        u_id, a_id = uid(), uid()
-        c.execute(
-            'INSERT INTO messages(id,conversation_id,role,content,status) VALUES(?,?,?,?,?)',
-            (u_id, root_id, 'user', '结合参考代码与架构规范，给出分布式网关令牌桶限流器的数学模型与 Redis 实现方案', 'complete'),
-        )
-        c.execute(
-            'INSERT INTO messages(id,conversation_id,role,content,status,reasoning,reasoning_requested,reasoning_kind,model_used,retrieval_meta) VALUES(?,?,?,?,?,?,?,?,?,?)',
-            (a_id, root_id, 'assistant', demo_body, 'complete', demo_reasoning, 1, 'content', 'granuler-demo-r1', json.dumps(doc_meta, ensure_ascii=False)),
-        )
-
-        # Pre-seed 1 folded annotation branch + 1 two-level (L1 -> L2 tertiary!) branch so the Topology Tree looks alive immediately!
-        q1_quote = '每次请求到达时刻'
-        anc1_id, br1_id = uid(), uid()
-        c.execute(
-            'INSERT INTO anchors(id,source_message_id,start_offset,end_offset,quote,coordinate_type) VALUES(?,?,?,?,?,?)',
-            (anc1_id, a_id, 0, len(q1_quote), q1_quote, 'rendered'),
-        )
-        c.execute(
-            "INSERT INTO conversations(id,root_id,parent_id,anchor_id,title,depth,resolution_state,resolution_note,branch_kind) VALUES(?,?,?,?,?,1,'annotated',?,'formula')",
-            (br1_id, root_id, root_id, anc1_id, 'L1 专项拆解', '惰性补桶：仅在请求到达时按 Δt 一次性补齐令牌，省去后台定时线程'),
-        )
-        c.execute('INSERT INTO messages(id,conversation_id,role,content,status) VALUES(?,?,?,?,?)', (uid(), br1_id, 'user', '为什么不需要后台定时器每秒加令牌？', 'complete'))
-        c.execute(
-            'INSERT INTO messages(id,conversation_id,role,content,status,model_used) VALUES(?,?,?,?,?,?)',
-            (uid(), br1_id, 'assistant', '因为桶内余量只取决于「上次余量 + 经过时间 × 速率」并以容量 B 封顶，在请求到达瞬间惰性算一次即可，数百万冷门 Key 处于零轮询开销。', 'complete', 'granuler-demo-flash'),
-        )
-
-        q2_quote = '先从 Redis 读取上次剩余令牌与更新时间，再在业务层计算并写回'
-        anc2_id, br2_id = uid(), uid()
-        c.execute(
-            'INSERT INTO anchors(id,source_message_id,start_offset,end_offset,quote,coordinate_type) VALUES(?,?,?,?,?,?)',
-            (anc2_id, a_id, 0, len(q2_quote), q2_quote, 'rendered'),
-        )
-        c.execute(
-            "INSERT INTO conversations(id,root_id,parent_id,anchor_id,title,depth,branch_kind) VALUES(?,?,?,?,?,1,'critic')",
-            (br2_id, root_id, root_id, anc2_id, 'L1 交叉核验'),
-        )
-        _, critic_body = generate_demo_reply('挑刺这段先读后写逻辑的并发问题', True, 1, q2_quote, 'critic', True, doc_meta)
-        br2_asst_id = uid()
-        c.execute('INSERT INTO messages(id,conversation_id,role,content,status) VALUES(?,?,?,?,?)', (uid(), br2_id, 'user', '⚖️ 换模型交叉挑刺：这段先读后写逻辑在高并发下安全吗？', 'complete'))
-        c.execute(
-            'INSERT INTO messages(id,conversation_id,role,content,status,model_used) VALUES(?,?,?,?,?,?)',
-            (br2_asst_id, br2_id, 'assistant', critic_body, 'complete', 'granuler-demo-critic'),
-        )
-
-        # Tertiary (3rd-level / L2 branch!) anchored on the L1 branch reply!
-        q3_quote = 'Redis Lua 脚本'
-        anc3_id, br3_id = uid(), uid()
-        c.execute(
-            'INSERT INTO anchors(id,source_message_id,start_offset,end_offset,quote,coordinate_type) VALUES(?,?,?,?,?,?)',
-            (anc3_id, br2_asst_id, 0, len(q3_quote), q3_quote, 'rendered'),
-        )
-        c.execute(
-            "INSERT INTO conversations(id,root_id,parent_id,anchor_id,title,depth,branch_kind) VALUES(?,?,?,?,?,2,'ask')",
-            (br3_id, root_id, br2_id, anc3_id, 'L2 文内问答'),
-        )
-        _, l2_body = generate_demo_reply('执行 Lua 脚本会不会阻塞 Redis 单线程？', True, 2, q3_quote, '', False, doc_meta)
-        c.execute('INSERT INTO messages(id,conversation_id,role,content,status) VALUES(?,?,?,?,?)', (uid(), br3_id, 'user', '每次请求跑 Lua 脚本会不会阻塞 Redis 单线程？', 'complete'))
-        c.execute(
-            'INSERT INTO messages(id,conversation_id,role,content,status,model_used) VALUES(?,?,?,?,?,?)',
-            (uid(), br3_id, 'assistant', l2_body, 'complete', 'granuler-demo-flash'),
-        )
-
-        return {'id': root_id, 'settings': public_settings(s)}

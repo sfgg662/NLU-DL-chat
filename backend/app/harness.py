@@ -56,70 +56,77 @@ BILINGUAL_CONCEPTS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
 
 PROVIDER_PRESETS = [
     {
-        'id': 'demo',
-        'name': '本地演示 Harness',
-        'subtitle': '免 API Key · 开箱体验全部交互',
-        'protocol': 'demo',
-        'model': 'granuler-demo-r1',
-        'fast_model': 'granuler-demo-flash',
-        'reviewer_model': 'granuler-demo-critic',
-        'base_url': '',
-        'requires_key': False,
-    },
-    {
         'id': 'deepseek-responses',
-        'name': 'DeepSeek (Responses)',
-        'subtitle': '支持原生思考流与联网工具',
+        'name': 'DeepSeek',
+        'subtitle': '推荐 deepseek-flash · Responses',
         'protocol': 'responses',
         'model': 'deepseek-flash',
         'fast_model': 'deepseek-flash',
         'reviewer_model': 'deepseek-flash',
         'base_url': 'https://api.deepseek.com',
         'requires_key': True,
+        'key_url': 'https://platform.deepseek.com/api_keys',
     },
     {
         'id': 'deepseek-chat',
-        'name': 'DeepSeek (Chat API)',
-        'subtitle': '兼容 deepseek-reasoner / deepseek-chat',
+        'name': 'DeepSeek (Chat)',
+        'subtitle': 'deepseek-reasoner / deepseek-chat',
         'protocol': 'chat_completions',
         'model': 'deepseek-reasoner',
         'fast_model': 'deepseek-chat',
         'reviewer_model': 'deepseek-chat',
         'base_url': 'https://api.deepseek.com/v1',
         'requires_key': True,
+        'key_url': 'https://platform.deepseek.com/api_keys',
     },
     {
         'id': 'openai',
         'name': 'OpenAI',
-        'subtitle': 'Responses API · GPT / o 系列',
+        'subtitle': '官方接口 · GPT / o 系列',
         'protocol': 'responses',
         'model': 'gpt-4.1-mini',
         'fast_model': 'gpt-4.1-mini',
         'reviewer_model': 'gpt-4.1',
         'base_url': '',
         'requires_key': True,
+        'key_url': 'https://platform.openai.com/api-keys',
+    },
+    {
+        'id': 'openrouter',
+        'name': 'OpenRouter',
+        'subtitle': '支持官方入口登录 · 聚合多模型',
+        'protocol': 'chat_completions',
+        'model': 'openai/gpt-4.1-mini',
+        'fast_model': 'openai/gpt-4.1-mini',
+        'reviewer_model': 'anthropic/claude-3.7-sonnet',
+        'base_url': 'https://openrouter.ai/api/v1',
+        'requires_key': True,
+        'supports_oauth': True,
+        'key_url': 'https://openrouter.ai/keys',
     },
     {
         'id': 'compatible',
-        'name': '通用兼容厂商 (通义/硅基/Kimi)',
-        'subtitle': '标准 OpenAI Chat Completions (/v1)',
+        'name': '通义 / 硅基 / Kimi',
+        'subtitle': 'OpenAI 兼容 Chat (/v1)',
         'protocol': 'chat_completions',
         'model': 'Qwen/Qwen2.5-72B-Instruct',
         'fast_model': 'Qwen/Qwen2.5-7B-Instruct',
         'reviewer_model': 'Qwen/Qwen2.5-72B-Instruct',
         'base_url': 'https://api.siliconflow.cn/v1',
         'requires_key': True,
+        'key_url': 'https://cloud.siliconflow.cn/account/ak',
     },
     {
         'id': 'ollama',
-        'name': '本机 Ollama (免 Key)',
-        'subtitle': '本地离线开源模型 127.0.0.1:11434',
+        'name': '本机 Ollama',
+        'subtitle': '本地 127.0.0.1:11434/v1',
         'protocol': 'chat_completions',
         'model': 'qwen2.5:7b',
         'fast_model': 'qwen2.5:7b',
         'reviewer_model': 'qwen2.5:7b',
         'base_url': 'http://127.0.0.1:11434/v1',
         'requires_key': False,
+        'key_url': '',
     },
 ]
 
@@ -438,150 +445,12 @@ def flatten_input_for_chat_completions(context: list[dict[str, Any]]) -> list[di
     return converted
 
 
-def generate_demo_reply(
-    question: str,
-    is_branch: bool,
-    depth: int,
-    anchor_quote: str,
-    intent: str,
-    is_critic: bool,
-    doc_meta: dict[str, Any],
-) -> tuple[str, str]:
-    q = f"{question} {anchor_quote}".lower()
-    cite_hint = ''
-    if doc_meta.get('slices'):
-        top = doc_meta['slices'][0]
-        cite_hint = f"（参考已检索材料 `[{top['filename']} {top['locator']}]`）"
-
-    if is_critic or intent == 'critic':
-        reasoning = (
-            "正在以独立审稿视角（Second Opinion 模型）交叉审查被框选段落的隐含前提、并发安全与数值稳定性…"
-        )
-        if any(k in q for k in ('get', 'set', 'redis', '限流', 'token', '并发', 'atomic', 'lua')):
-            body = (
-                "### ⚖️ 异构模型交叉挑刺结论\n\n"
-                f"原回答该段实现存在 **高并发竞态漏洞（TOCTOU Race Condition）** {cite_hint}：\n\n"
-                "1. **漏洞根因**：`GET` 读取当前令牌数、在 Python 进程内计算余额、再执行 `SET` 写回，这三步**不是原子操作**。当两个请求在同一毫秒到达时，都会读到旧余额 $T_0$，导致超发令牌（限流击穿）。\n"
-                "2. **时钟漂移风险**：用应用服务器本地 `time.time()` 计算补充量 $\\Delta t \\cdot r$，在多实例部署下会因节点间 NTP 时钟偏差导致令牌回退。\n"
-                "3. **修订建议**：应改为单次 `EVAL` 执行 **Redis Lua 脚本**（配合 `redis.replicate_commands()` 获取 Redis 服务端单调时间），在单线程事件循环内原子完成补充与扣减。\n\n"
-                "> 建议点击下方 **「🔀 局部修订主回答」** 将该非原子代码原地替换为 Lua 原子实现。"
-            )
-        elif any(k in q for k in ('公式', 'formula', 'softmax', 'd_k', '\\frac', 'Δt', '速率', '窗口')):
-            body = (
-                "### ⚖️ 异构模型交叉审视\n\n"
-                f"原推导主方向成立，但遗漏了 **离散边界条件** {cite_hint}：\n\n"
-                "- **精度与下溢边界**：当时间间隔 $\\Delta t \\to 0$ 且以整数存储令牌时，$\\lfloor \\Delta t \\cdot r \\rfloor$ 会持续归零，造成高频请求下的“饥饿抖动”；应保存浮点余数或改用毫秒时间戳基准。\n"
-                "- **突发流量毛刺**：固定窗口切换瞬间可能承受 $2B$ 峰值，需区分**严格滑动日志**与**令牌桶突发容量 $B$** 的适用契约。"
-            )
-        else:
-            body = (
-                "### ⚖️ 第二模型交叉核验意见\n\n"
-                f"针对框选片段 *「{anchor_quote[:68]}」* {cite_hint}：\n\n"
-                "1. **隐含假设检查**：原表述默认输入分布平稳且单机状态一致；在极端长尾或跨节点场景下需要显式加上超时与幂等保护。\n"
-                "2. **可操作改进**：如果认同此边界补充，可点下方 **「📌 折叠为行内批注」** 留在旁注，或点 **「🔀 局部修订主回答」** 将限定条件织回主文。"
-            )
-        return reasoning, body
-
-    if intent == 'formula' or (is_branch and any(k in q for k in ('公式', '符号', '推导', '方差', '\\min', 'b + r', 'd_k'))):
-        reasoning = "识别到数学公式选区，按符号量纲 → 边界直觉 → 离散化实现三步拆解。"
-        body = (
-            "### ∑ 公式符号拆解与直觉推导\n\n"
-            "针对你选中的公式：\n\n"
-            "$$T_{\\text{new}} = \\min\\!\\big(B,\\; T_{\\text{last}} + (t_{\\text{now}} - t_{\\text{last}}) \\cdot r\\big)$$\n\n"
-            "| 符号 | 物理含义 | 工程单位建议 |\n"
-            "| :--- | :--- | :--- |\n"
-            "| $B$ | 桶的最大突发容量（Burst Capacity） | 个（Tokens） |\n"
-            "| $r$ | 稳态平均补充速率（Refill Rate） | Tokens / ms |\n"
-            "| $t_{\\text{now}} - t_{\\text{last}}$ | 距上次请求经过的时间差 $\\Delta t$ | 毫秒（整数时间戳） |\n"
-            "| $\\min(B, \\cdot)$ | 钳位上界，防止闲置过久攒出无限突发配额 | 无量纲 |\n\n"
-            "**核心直觉**：这是一种**惰性计算（Lazy Refill）**——不需要后台定时线程每秒往桶里加令牌，只在请求到达的瞬间按时间差一次性补齐并封顶为 $B$。"
-        )
-        return reasoning, body
-
-    if depth >= 2:
-        reasoning = f"当前处于 L{depth} 深度追问，Harness 已自动将上层祖先分支压缩为结论摘要，聚焦当前微观问题。"
-        body = (
-            f"### ↳ L{depth} 深度追问回答\n\n"
-            f"沿着上一级分支的结论继续往下推 {cite_hint}：\n\n"
-            "- **开销实测**：Redis 执行这段 8 行令牌桶 Lua 脚本仅涉及 1 次 `HMGET`、4 次寄存器浮点运算和 1 次 `HMSET`，单次执行耗时约 **$18\\sim 25\\,\\mu\\text{s}$**，单分片 QPS 上限仍可达 $3.5\\times 10^4$ 以上，**不会阻塞事件循环**。\n"
-            "- **进一步扩展**：若单 Key 热点超过 5 万 QPS，可在网关本地按 `batch = 20` 预取小批量配额，将 Redis 调用频次再降一个数量级。\n\n"
-            "如果这层细节已经打通，可以点顶部面包屑回到上级，或直接把结论提炼回主回答。"
-        )
-        return reasoning, body
-
-    if is_branch:
-        reasoning = "在隔离的文内分支上下文中解答局部疑问，不向主对话历史写入支线噪音。"
-        body = (
-            f"针对你框选的片段 *「{anchor_quote[:64]}{'…' if len(anchor_quote) > 64 else ''}」* {cite_hint}：\n\n"
-            "1. **为什么这里容易踩坑**：在单机内存里先读后写配合线程锁没问题，但一旦跨进程访问 Redis，`GET` 和 `SET` 之间存在网络往返窗口（约 $0.3\\sim 2\\,\\text{ms}$），并发请求会同时读到同一份旧余量。\n"
-            "2. **正确改法**：用 Redis `EVAL` 把“读取上次状态 → 计算时间差补桶 → 判断是否够扣 → 写回新余量”包进同一个 **Lua 原子脚本**。\n\n"
-            "你可以继续框选上面回答里的 **「Lua 原子脚本」** 开启**三级对话**追问耗时细节，或者直接点击下方按钮折叠批注 / 合流改写主文。"
-        )
-        return reasoning, body
-
-    # Root main-thread demo answer (rich Markdown + LaTeX formula + code block + document citations!)
-    reasoning = (
-        "先明确分布式网关限流的吞吐与突发容忍需求，给出惰性令牌桶数学模型、参考实现及渐进式演进路线。"
-    )
-    body = (
-        "## 分布式网关限流器设计方案（惰性令牌桶）\n\n"
-        f"结合高并发网关对**短时突发容忍**与**低内存占用**的要求 {cite_hint}，推荐采用基于时间戳惰性计算的令牌桶（Lazy Token Bucket）架构：\n\n"
-        "### 1. 令牌状态更新数学模型\n\n"
-        "每次请求到达时刻 $t_{\\text{now}}$，无需后台定时器，直接按距上次更新时间 $t_{\\text{last}}$ 的间隔惰性补充令牌：\n\n"
-        "$$T_{\\text{new}} = \\min\\!\\big(B,\\; T_{\\text{last}} + (t_{\\text{now}} - t_{\\text{last}}) \\cdot r\\big)$$\n\n"
-        "当 $T_{\\text{new}} \\ge 1$ 时放行请求并令 $T \\leftarrow T_{\\text{new}} - 1$；否则返回 `HTTP 429` 及退避等待时间 $\\Delta t_{\\text{wait}} = (1 - T_{\\text{new}}) / r$。\n\n"
-        "### 2. Redis 核心扣减逻辑（初版草案）\n\n"
-        "在网关中间件 `[rate_limiter.py 第12-28行]` 中，按用户维度 Key 读取并更新桶余额：\n\n"
-        "```python\n"
-        "def allow_request(redis_cli, key: str, rate: float, capacity: int, now: float) -> bool:\n"
-        "    # 先从 Redis 读取上次剩余令牌与更新时间，再在业务层计算并写回\n"
-        "    state = redis_cli.hgetall(key)\n"
-        "    tokens = float(state.get('tokens', capacity))\n"
-        "    last_ts = float(state.get('ts', now))\n"
-        "    tokens = min(capacity, tokens + max(0.0, now - last_ts) * rate)\n"
-        "    if tokens < 1.0:\n"
-        "        return False\n"
-        "    redis_cli.hset(key, mapping={'tokens': tokens - 1.0, 'ts': now})\n"
-        "    return True\n"
-        "```\n\n"
-        "### 3. 容灾与降级策略\n\n"
-        "- **故障降级**：当 Redis 探活超时（`> 15ms`）时，自动回退为进程内本地滑动窗口限流（配额按实例数 $N$ 均分为 $r / N$），避免限流组件成为单点故障 `[architecture_spec.md 第2节·容灾降级]`。"
-    )
-    return reasoning, body
-
-
-def synthesize_demo_patch(anchor_quote: str, branch_messages: list[dict[str, Any]]) -> dict[str, str]:
-    joined = ' '.join(m.get('content', '') for m in branch_messages).lower()
-    if any(k in anchor_quote.lower() or k in joined for k in ('hgetall', 'hset', 'get', 'set', 'lua', '原子', 'race', '竞态')):
-        if 'def allow_request' in anchor_quote or 'redis_cli' in anchor_quote:
-            replacement = (
-                "def allow_request(redis_cli, key: str, rate: float, capacity: int, now_ms: int) -> bool:\n"
-                "    # 经文内分支修订：改用 Redis Lua 脚本在服务端单步原子完成补桶与扣减，消除并发竞态\n"
-                "    lua = \"\"\"\n"
-                "    local data = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n"
-                "    local cap, r, now = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n"
-                "    local tokens = tonumber(data[1]) or cap\n"
-                "    local last = tonumber(data[2]) or now\n"
-                "    tokens = math.min(cap, tokens + math.max(0, now - last) * r)\n"
-                "    if tokens < 1 then return 0 end\n"
-                "    redis.call('HMSET', KEYS[1], 'tokens', tokens - 1, 'ts', now)\n"
-                "    return 1\n"
-                "    \"\"\"\n"
-                "    return bool(redis_cli.eval(lua, 1, key, capacity, rate, now_ms))"
-            )
-        else:
-            replacement = (
-                f"{anchor_quote.rstrip()}（已修订：改为通过 Redis `EVAL` 执行原子 Lua 脚本一次性完成时间窗补桶与扣减，避免多实例并发竞态）"
-            )
-        summary = "将 Redis 先读后写（GET→SET）非原子限流逻辑修订为单次 EVAL Lua 原子脚本，消除并发竞态。"
-        note = "注意：跨进程 GET→SET 非原子，高并发下须改用 Redis Lua 脚本保证原子扣减"
-        return {'replacement': replacement, 'summary': summary, 'annotation': note}
-
+def summarize_branch_fallback(anchor_quote: str, branch_messages: list[dict[str, Any]]) -> dict[str, str]:
     last_asst = next((m['content'] for m in reversed(branch_messages) if m['role'] == 'assistant' and m['content'].strip()), '')
     clean_conclusion = re.sub(r'[#*`>\n]+', ' ', last_asst).strip()
-    short_note = (clean_conclusion[:46] + '…') if len(clean_conclusion) > 46 else (clean_conclusion or '已通过文内分支补充细节说明')
-    replacement = f"{anchor_quote.rstrip()}（补充限定：{clean_conclusion[:88]}）"
-    summary = f"针对「{anchor_quote[:24]}」合流补充了分支澄清条件。"
+    short_note = (clean_conclusion[:56] + '…') if len(clean_conclusion) > 56 else (clean_conclusion or '已通过文内分支补充说明')
+    replacement = f"{anchor_quote.rstrip()}（补充：{clean_conclusion[:120]}）" if clean_conclusion else anchor_quote
+    summary = f"针对「{anchor_quote[:24]}」合流补充了分支结论。"
     return {'replacement': replacement, 'summary': summary, 'annotation': short_note}
 
 
@@ -593,15 +462,15 @@ def compile_distilled_markdown(
     metrics: dict[str, Any],
 ) -> str:
     lines = [
-        f"# 探索收束纪要：{root_convo['title']}",
+        f"# 探索纪要：{root_convo['title']}",
         "",
         f"- **导出时间**：{time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"- **分支深度与数量**：共 {metrics['branch_count']} 个文内分支（最大深度 L{metrics['max_depth']}，已折叠批注 {metrics['annotated_count']} 处，已合流修订 {metrics['merged_count']} 处）",
-        f"- **Harness 上下文净化收益**：隔离支线噪音 {metrics['isolated_branch_chars']} 字符，主线净荷节省 **{metrics['saved_percent']}%**",
+        f"- **分支概览**：共 {metrics['branch_count']} 个文内分支（最深 L{metrics['max_depth']}，行内批注 {metrics['annotated_count']} 处，局部修订 {metrics['merged_count']} 处）",
+        f"- **上下文隔离**：已隔离支线 {metrics['isolated_branch_chars']} 字符，主线净荷减少 **{metrics['saved_percent']}%**",
     ]
     if documents:
-        lines.append(f"- **关联多源材料**：{', '.join(d['filename'] for d in documents)}")
-    lines.extend(["", "---", "", "## 一、主线核心问答（含已合流局部修订）", ""])
+        lines.append(f"- **关联文档**：{', '.join(d['filename'] for d in documents)}")
+    lines.extend(["", "---", "", "## 一、主线问答", ""])
 
     turn_no = 0
     for m in root_messages:
@@ -611,26 +480,26 @@ def compile_distilled_markdown(
         elif m['role'] == 'assistant' and m.get('content', '').strip():
             lines.extend([m['content'].strip(), ""])
 
-    lines.extend(["---", "", "## 二、文内分支深挖与批注精华", ""])
+    lines.extend(["---", "", "## 二、文内分支与批注", ""])
     if not tree_nodes:
         lines.append("- 本会话暂未创建文内分支。")
     else:
         for node in tree_nodes:
             indent = "  " * max(0, int(node.get('depth', 1)) - 1)
             state_tag = (
-                "🔀 已合流修订主文"
+                "已合流修订"
                 if node.get('resolution_state') == 'merged'
-                else "📌 已折叠行内批注"
+                else "行内批注"
                 if node.get('resolution_state') == 'annotated'
-                else "💬 探索分支"
+                else "文内分支"
             )
             quote_preview = re.sub(r'\s+', ' ', node.get('quote', '')).strip()[:80]
             lines.append(f"{indent}- **[L{node.get('depth', 1)} · {state_tag}] {node.get('first_question') or node.get('title')}**")
             lines.append(f"{indent}  - 锚定片段：*“{quote_preview}”*")
             if node.get('resolution_note'):
-                lines.append(f"{indent}  - 提炼结论：{node['resolution_note']}")
+                lines.append(f"{indent}  - 结论：{node['resolution_note']}")
             elif node.get('latest_answer_preview'):
-                lines.append(f"{indent}  - 分支要点：{node['latest_answer_preview']}")
+                lines.append(f"{indent}  - 摘要：{node['latest_answer_preview']}")
 
     lines.append("")
     return "\n".join(lines)

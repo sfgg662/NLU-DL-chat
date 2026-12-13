@@ -83,59 +83,108 @@ class HarnessTest(unittest.TestCase):
         self.assertIn('sinusoidal positional encoding', prompt)
         self.assertIn('positional', meta['expanded_terms'])
 
-    def test_demo_seed_tertiary_branching_annotation_diff_merge_undo_and_distill(self):
-        seeded = self.client.post('/api/demo/seed').json()
-        root_id = seeded['id']
-        conv = self.client.get(f'/api/conversations/{root_id}').json()
-        self.assertEqual(len(conv['documents']), 2)
-        self.assertGreaterEqual(conv['harness_metrics']['max_depth'], 2)
-        self.assertGreater(conv['harness_metrics']['saved_percent'], 0)
+    def test_mandatory_auth_and_openrouter_oauth_exchange(self):
+        initial = self.client.get('/api/settings').json()
+        self.assertFalse(initial['is_configured'])
+        self.assertNotIn('demo', [p['protocol'] for p in initial['presets']])
 
-        # Find existing L2 (tertiary!) branch and verify 3rd-level branch creation from L2 -> L3
-        l2_node = next(n for n in conv['tree'] if n['depth'] == 2)
-        l2_conv = self.client.get(f"/api/conversations/{l2_node['id']}").json()
-        self.assertEqual(len(l2_conv['ancestors']), 3)  # Root -> L1 -> L2
-        l2_asst = next(m for m in l2_conv['messages'] if m['role'] == 'assistant')
+        # Demo protocol is rejected
+        bad = self.client.put('/api/settings', json={'protocol': 'demo', 'model': 'x'})
+        self.assertEqual(bad.status_code, 400)
 
-        l3_branch = self.client.post(
-            f"/api/conversations/{l2_node['id']}/branches",
-            json={'source_message_id': l2_asst['id'], 'start_offset': 0, 'end_offset': 6, 'quote': '开销实测', 'coordinate_type': 'rendered'},
+        # Sending message without API key is strictly rejected
+        root = self.client.post('/api/conversations').json()['id']
+        blocked = self.client.post(f'/api/conversations/{root}/messages', json={'content': 'hello'})
+        self.assertEqual(blocked.status_code, 400)
+
+        # OpenRouter official OAuth PKCE exchange configures real chat_completions provider
+        with patch.object(main, 'exchange_openrouter_code', return_value='sk-or-v1-testkey123'):
+            ex = self.client.post('/api/auth/openrouter/exchange', json={'code': 'auth-code-1', 'code_verifier': 'verifier-1'})
+            self.assertEqual(ex.status_code, 200, ex.text)
+            data = ex.json()
+            self.assertTrue(data['is_configured'])
+            self.assertTrue(data['has_api_key'])
+            self.assertEqual(data['protocol'], 'chat_completions')
+            self.assertEqual(data['base_url'], 'https://openrouter.ai/api/v1')
+
+    def test_tertiary_branching_annotation_diff_merge_undo_and_distill(self):
+        self.client.put(
+            '/api/settings',
+            json={'protocol': 'chat_completions', 'model': 'deepseek-chat', 'base_url': 'https://api.deepseek.com/v1', 'api_key': 'sk-test'},
         )
-        self.assertEqual(l3_branch.status_code, 200, l3_branch.text)
-        self.assertEqual(l3_branch.json()['depth'], 3)
-        l3_id = l3_branch.json()['id']
+        root_id = self.client.post('/api/conversations').json()['id']
 
-        msg_res = self.client.post(f'/api/conversations/{l3_id}/messages', json={'content': '继续问三级深度细节'})
-        self.assertEqual(msg_res.status_code, 200)
+        class FakeCompletions:
+            def create(self, **kwargs):
+                if kwargs.get('stream'):
+                    text = '先从 Redis 读取再写回，随后可用 Lua 原子脚本避免竞态。'
+                    return iter([SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text))])])
+                payload = json.dumps({'proposed_text': '改为 Redis EVAL Lua 原子脚本执行', 'summary': '改用 Lua 消除并发竞态'}, ensure_ascii=False)
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=payload))])
 
-        # Test selective diff patch proposal, apply, and undo on L1 critic branch
-        l1_critic = next(n for n in conv['tree'] if n['depth'] == 1 and n['branch_kind'] == 'critic')
-        proposal = self.client.post(f"/api/branches/{l1_critic['id']}/propose-patch").json()
-        self.assertIn('Lua', proposal['proposed_text'])
+        fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+        with patch.object(main, 'client', return_value=fake_sdk), patch.object(main, 'start_title_generation'):
+            self.client.post(f'/api/conversations/{root_id}/messages', json={'content': '设计限流器'})
+            root_conv = self.client.get(f'/api/conversations/{root_id}').json()
+            root_asst = next(m for m in root_conv['messages'] if m['role'] == 'assistant')
 
-        applied = self.client.post(
-            f"/api/branches/{l1_critic['id']}/apply-patch",
-            json={'proposed_text': proposal['proposed_text'], 'summary': proposal['summary']},
-        ).json()
-        self.assertTrue(applied['ok'])
+            # Create L1 branch
+            l1 = self.client.post(
+                f'/api/conversations/{root_id}/branches',
+                json={'source_message_id': root_asst['id'], 'start_offset': 0, 'end_offset': 12, 'quote': '先从 Redis 读取再写回', 'coordinate_type': 'rendered', 'branch_kind': 'critic'},
+            ).json()
+            self.assertEqual(l1['depth'], 1)
+            self.client.post(f"/api/conversations/{l1['id']}/messages", json={'content': '高并发有问题吗', 'use_critic': True})
+            l1_conv = self.client.get(f"/api/conversations/{l1['id']}").json()
+            l1_asst = next(m for m in l1_conv['messages'] if m['role'] == 'assistant')
 
-        updated_root = self.client.get(f'/api/conversations/{root_id}').json()
-        root_asst = next(m for m in updated_root['messages'] if m['role'] == 'assistant')
-        self.assertIn('Lua', root_asst['content'])
-        self.assertEqual(len(root_asst['revisions']), 1)
+            # Create L2 (tertiary) branch on L1 reply
+            l2 = self.client.post(
+                f"/api/conversations/{l1['id']}/branches",
+                json={'source_message_id': l1_asst['id'], 'start_offset': 0, 'end_offset': 6, 'quote': 'Lua 原子脚本', 'coordinate_type': 'rendered'},
+            ).json()
+            self.assertEqual(l2['depth'], 2)
+            self.client.post(f"/api/conversations/{l2['id']}/messages", json={'content': 'Lua 耗时多少'})
+            l2_conv = self.client.get(f"/api/conversations/{l2['id']}").json()
+            self.assertEqual(len(l2_conv['ancestors']), 3)
+            l2_asst = next(m for m in l2_conv['messages'] if m['role'] == 'assistant')
 
-        # Distill session markdown includes merged conclusion & branches
-        distilled = self.client.get(f'/api/conversations/{root_id}/distill').json()
-        self.assertIn('探索收束纪要', distilled['markdown'])
-        self.assertIn('已合流修订主文', distilled['markdown'])
+            # Create L3 branch on L2 reply & fold as annotation
+            l3 = self.client.post(
+                f"/api/conversations/{l2['id']}/branches",
+                json={'source_message_id': l2_asst['id'], 'start_offset': 0, 'end_offset': 4, 'quote': '原子脚本', 'coordinate_type': 'rendered'},
+            ).json()
+            self.assertEqual(l3['depth'], 3)
+            self.client.post(f"/api/conversations/{l3['id']}/messages", json={'content': '继续深挖'})
+            ann = self.client.post(f"/api/branches/{l3['id']}/annotate", json={'note': ''}).json()
+            self.assertEqual(ann['resolution_state'], 'annotated')
 
-        # Undo revision restores original text
-        undo = self.client.post(f"/api/revisions/{applied['revision_id']}/undo").json()
-        self.assertTrue(undo['ok'])
-        restored_root = self.client.get(f'/api/conversations/{root_id}').json()
-        restored_asst = next(m for m in restored_root['messages'] if m['role'] == 'assistant')
-        self.assertEqual(len(restored_asst['revisions']), 0)
-        self.assertIn(proposal['old_quote'], restored_asst['content'])
+            # Propose & apply selective diff patch on L1 -> root
+            proposal = self.client.post(f"/api/branches/{l1['id']}/propose-patch").json()
+            self.assertIn('Lua', proposal['proposed_text'])
+            applied = self.client.post(
+                f"/api/branches/{l1['id']}/apply-patch",
+                json={'proposed_text': proposal['proposed_text'], 'summary': proposal['summary']},
+            ).json()
+            self.assertTrue(applied['ok'])
+
+            updated_root = self.client.get(f'/api/conversations/{root_id}').json()
+            updated_asst = next(m for m in updated_root['messages'] if m['role'] == 'assistant')
+            self.assertIn('改为 Redis EVAL Lua 原子脚本执行', updated_asst['content'])
+            self.assertEqual(len(updated_asst['revisions']), 1)
+
+            # Distill markdown
+            distilled = self.client.get(f'/api/conversations/{root_id}/distill').json()
+            self.assertIn('探索纪要', distilled['markdown'])
+            self.assertIn('已合流修订', distilled['markdown'])
+
+            # Undo revision restores original text
+            undo = self.client.post(f"/api/revisions/{applied['revision_id']}/undo").json()
+            self.assertTrue(undo['ok'])
+            restored_root = self.client.get(f'/api/conversations/{root_id}').json()
+            restored_asst = next(m for m in restored_root['messages'] if m['role'] == 'assistant')
+            self.assertEqual(len(restored_asst['revisions']), 0)
+            self.assertIn('先从 Redis 读取再写回', restored_asst['content'])
 
     def test_chat_completions_protocol_and_ollama_keyless_routing(self):
         # Ollama loopback does not require an API key
