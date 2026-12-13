@@ -450,7 +450,7 @@ def summarize_branch_fallback(anchor_quote: str, branch_messages: list[dict[str,
     clean_conclusion = re.sub(r'[#*`>\n]+', ' ', last_asst).strip()
     short_note = (clean_conclusion[:56] + '…') if len(clean_conclusion) > 56 else (clean_conclusion or '已通过文内分支补充说明')
     replacement = f"{anchor_quote.rstrip()}（补充：{clean_conclusion[:120]}）" if clean_conclusion else anchor_quote
-    summary = f"针对「{anchor_quote[:24]}」合流补充了分支结论。"
+    summary = f"针对「{anchor_quote[:24]}」更新了补充说明。"
     return {'replacement': replacement, 'summary': summary, 'annotation': short_note}
 
 
@@ -462,15 +462,14 @@ def compile_distilled_markdown(
     metrics: dict[str, Any],
 ) -> str:
     lines = [
-        f"# 探索纪要：{root_convo['title']}",
+        f"# 阅读笔记：{root_convo['title']}",
         "",
         f"- **导出时间**：{time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"- **分支概览**：共 {metrics['branch_count']} 个文内分支（最深 L{metrics['max_depth']}，行内批注 {metrics['annotated_count']} 处，局部修订 {metrics['merged_count']} 处）",
-        f"- **上下文隔离**：已隔离支线 {metrics['isolated_branch_chars']} 字符，主线净荷减少 **{metrics['saved_percent']}%**",
+        f"- **文内问答**：共 {metrics['branch_count']} 个分支（批注 {metrics['annotated_count']} 处，修订 {metrics['merged_count']} 处）",
     ]
     if documents:
         lines.append(f"- **关联文档**：{', '.join(d['filename'] for d in documents)}")
-    lines.extend(["", "---", "", "## 一、主线问答", ""])
+    lines.extend(["", "---", "", "## 一、主对话记录", ""])
 
     turn_no = 0
     for m in root_messages:
@@ -480,21 +479,21 @@ def compile_distilled_markdown(
         elif m['role'] == 'assistant' and m.get('content', '').strip():
             lines.extend([m['content'].strip(), ""])
 
-    lines.extend(["---", "", "## 二、文内分支与批注", ""])
+    lines.extend(["---", "", "## 二、文内问答与批注", ""])
     if not tree_nodes:
-        lines.append("- 本会话暂未创建文内分支。")
+        lines.append("- 本会话暂未创建文内问答。")
     else:
         for node in tree_nodes:
             indent = "  " * max(0, int(node.get('depth', 1)) - 1)
             state_tag = (
-                "已合流修订"
+                "已更新至原文"
                 if node.get('resolution_state') == 'merged'
-                else "行内批注"
+                else "批注"
                 if node.get('resolution_state') == 'annotated'
-                else "文内分支"
+                else "文内问答"
             )
             quote_preview = re.sub(r'\s+', ' ', node.get('quote', '')).strip()[:80]
-            lines.append(f"{indent}- **[L{node.get('depth', 1)} · {state_tag}] {node.get('first_question') or node.get('title')}**")
+            lines.append(f"{indent}- **[{state_tag}] {node.get('first_question') or node.get('title')}**")
             lines.append(f"{indent}  - 锚定片段：*“{quote_preview}”*")
             if node.get('resolution_note'):
                 lines.append(f"{indent}  - 结论：{node['resolution_note']}")

@@ -571,7 +571,7 @@ def branch(id: str, body: Branch):
         aid, cid = uid(), uid()
         next_depth = parent_depth + 1
         kind = body.branch_kind if body.branch_kind in ('ask', 'critic', 'formula', 'code_bug') else 'ask'
-        title = f'L{next_depth} 文内问答' if kind == 'ask' else f'L{next_depth} 交叉核验' if kind == 'critic' else f'L{next_depth} 专项拆解'
+        title = '文内问答' if kind == 'ask' else '内容复核' if kind == 'critic' else '细节拆解'
         c.execute(
             'INSERT INTO anchors(id,source_message_id,start_offset,end_offset,quote,coordinate_type) VALUES(?,?,?,?,?,?)',
             (aid, body.source_message_id, body.start_offset, body.end_offset, body.quote, body.coordinate_type),
@@ -749,7 +749,7 @@ def build_context(c, conversation, question, model='deepseek-flash', protocol='r
     if is_critic:
         messages.append({
             'role': 'system',
-            'content': '你是独立交叉审阅模型（Second Opinion Reviewer）。请带着审慎批判的眼光，检查用户框选的主模型回复片段是否存在隐含前提遗漏、并发/边界漏洞、数学条件不严密或与参考材料不一致之处，直接给出条理清晰的核验结论与改进建议。',
+            'content': '请以独立、审慎的视角复核用户框选的回复片段，检查是否存在隐含前提遗漏、边界或并发漏洞、推导不严谨之处，并给出清晰的改进建议。',
         })
 
     if conversation['parent_id']:
@@ -789,7 +789,7 @@ def build_context(c, conversation, question, model='deepseek-flash', protocol='r
                 )
                 summaries.append(compress_branch_turn_summary(bmsgs, br_anc['quote'] if br_anc else '', idx))
             if summaries:
-                messages.append({'role': 'system', 'content': '上层探索脉络摘要（Harness 自动压缩防爆上下文）：\n' + '\n'.join(summaries)})
+                messages.append({'role': 'system', 'content': '上层对话脉络摘要：\n' + '\n'.join(summaries)})
 
             # Immediate parent context
             _, last_anc, last_parent = ancestors[-1]
@@ -803,7 +803,7 @@ def build_context(c, conversation, question, model='deepseek-flash', protocol='r
                         )
                     )
                     messages.extend(p_hist[-2:])
-                messages.append({'role': 'user', 'content': '我想继续针对上一级回复中的这段文字深挖提问：\n' + last_anc['quote']})
+                messages.append({'role': 'user', 'content': '我想继续针对上一级回复中的这段文字提问：\n' + last_anc['quote']})
         else:
             anchor = c.execute('SELECT * FROM anchors WHERE id=?', (conversation['anchor_id'],)).fetchone()
             source = c.execute('SELECT rowid,* FROM messages WHERE id=?', (anchor['source_message_id'],)).fetchone()
@@ -827,7 +827,7 @@ def build_context(c, conversation, question, model='deepseek-flash', protocol='r
             notes_text = '\n'.join(f"- {r['resolution_note']}" for r in merged_notes[-8:])
             messages.append({
                 'role': 'system',
-                'content': '用户在文内分支中已确认并合流回主线的局部修订结论（后续回答请保持一致）：\n' + notes_text,
+                'content': '用户在文内问答中已确认并更新到主对话的修订说明（后续回答请保持一致）：\n' + notes_text,
             })
 
     history = rows(
@@ -1219,10 +1219,10 @@ def apply_branch_patch(branch_id: str, body: ApplyPatchIn):
             if match:
                 updated_content = old_content[:match.start()] + new_segment + old_content[match.end():]
             else:
-                updated_content = old_content + f"\n\n> **🔀 分支合流补充**：{new_segment}"
+                updated_content = old_content + f"\n\n> **补充说明**：{new_segment}"
 
         rev_id = uid()
-        summary = (body.summary.strip() or f"合流修订了「{old_quote[:24]}」")[:140]
+        summary = (body.summary.strip() or f"修订了「{old_quote[:24]}」")[:140]
         c.execute(
             'INSERT INTO message_revisions(id,message_id,branch_id,old_quote,new_text,summary,previous_content) VALUES(?,?,?,?,?,?,?)',
             (rev_id, src_msg['id'], branch_id, old_quote, new_segment, summary, old_content),

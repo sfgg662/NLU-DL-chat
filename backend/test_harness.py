@@ -175,8 +175,8 @@ class HarnessTest(unittest.TestCase):
 
             # Distill markdown
             distilled = self.client.get(f'/api/conversations/{root_id}/distill').json()
-            self.assertIn('探索纪要', distilled['markdown'])
-            self.assertIn('已合流修订', distilled['markdown'])
+            self.assertIn('阅读笔记', distilled['markdown'])
+            self.assertIn('已更新至原文', distilled['markdown'])
 
             # Undo revision restores original text
             undo = self.client.post(f"/api/revisions/{applied['revision_id']}/undo").json()

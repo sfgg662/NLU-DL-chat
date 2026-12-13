@@ -828,7 +828,7 @@ function App() {
       await api(`/branches/${branchId}/annotate`, json('POST', { note: '' }));
       await loadRoot(current.id);
       await loadBranch(branchId);
-      setNotice('已浓缩为行内小批注（零主线上下文污染）');
+      setNotice('已保存为行内批注');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -858,7 +858,7 @@ function App() {
       setPatchProposal(null);
       await loadRoot(current.id);
       await loadBranch(branchId);
-      setNotice('已将局部修订合流替换至上级回答，并记录精简摘要（随时可一键撤销）');
+      setNotice('已更新对应段落（可随时撤销）');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -873,7 +873,7 @@ function App() {
       await api(`/revisions/${revisionId}/undo`, json('POST', {}));
       await loadRoot(current.id);
       if (branchId) await loadBranch(branchId);
-      setNotice('已撤销该项局部合流修订，恢复原回答内容');
+      setNotice('已撤销修订，恢复原内容');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -959,7 +959,7 @@ function App() {
                 >
                   <PinIcon size={12} />
                   <span>
-                    <strong>行内批注</strong>（针对「{a.quote.slice(0, 22)}{a.quote.length > 22 ? '…' : ''}」）：{a.resolution_note}
+                    <strong>批注</strong>（{a.quote.slice(0, 20)}{a.quote.length > 20 ? '…' : ''}）：{a.resolution_note}
                   </span>
                 </button>
               ))}
@@ -967,7 +967,7 @@ function App() {
                 <div key={rev.id} className="inline-revision-strip" data-testid={`inline-revision-${rev.id}`}>
                   <span>
                     <MergeIcon size={12} />
-                    <strong>已合流局部修订：</strong>
+                    <strong>已修订：</strong>
                     {rev.summary}
                   </span>
                   <button type="button" className="undo-rev-btn" onClick={() => undoMessageRevision(rev.id)} data-testid={`undo-revision-${rev.id}`}>
@@ -1119,7 +1119,7 @@ function App() {
             <div className="eyebrow">YOUR THINKING SPACE</div>
             <h1>让每个问题，都有自己的位置。</h1>
             <p>
-              阅读长篇回答时，框选不理解的内容，在原处展开多级对话，并将关键结论折叠为批注或局部修订回主文。思路不必再被滚动打断。
+              阅读长篇回答时，框选不理解的内容，在原处展开一段新的对话。思路不必再被滚动打断。
             </p>
             <button className="primary" onClick={createChat}>
               开始一段新对话 <span>→</span>
@@ -1138,7 +1138,7 @@ function App() {
               <div>
                 <b>03</b>
                 <strong>框选追问</strong>
-                <small>原位多级深挖、核验与局部修订</small>
+                <small>在上下文中多级追问、批注与修订</small>
               </div>
             </div>
           </div>
@@ -1153,7 +1153,7 @@ function App() {
                     <p>可关联左侧 PDF、Word、Markdown 或代码文件，也可直接提问。</p>
                     <div className="hint-card">
                       {isConfigured
-                        ? '小提示：框选长回复中的任意句子，可在原处展开多级追问、存为批注或局部修订。'
+                        ? '小提示：框选回复中的任意内容，可在原处展开多级问答，也可将结论存为批注或更新到原文。'
                         : '请先点击右上角「配置模型」，填入 API Key 或通过 OpenRouter 官方入口登录后开始对话。'}
                     </div>
                   </div>
@@ -1339,7 +1339,7 @@ function App() {
                         }}
                         data-testid="fold-annotation-btn"
                       >
-                        <PinIcon size={13} /> 存为行内批注
+                        <PinIcon size={13} /> 存为批注
                       </button>
                       <button
                         type="button"
@@ -1350,7 +1350,7 @@ function App() {
                         }}
                         data-testid="propose-patch-btn"
                       >
-                        <MergeIcon size={13} /> 局部修订主文
+                        <MergeIcon size={13} /> 更新到原文
                       </button>
                     </div>
                   )}
@@ -1725,7 +1725,7 @@ function SettingsDialog({
         </div>
 
         <details className="routing-subbox">
-          <summary>高级设置（协议、Base URL 与分流模型）</summary>
+          <summary>高级设置</summary>
           <div className="form-group">
             <label>接口协议</label>
             <div className="protocol-tabs">
@@ -1749,11 +1749,11 @@ function SettingsDialog({
           </div>
           <div className="routing-grid">
             <div className="form-group" style={{ marginTop: 0 }}>
-              <label>文内快问模型</label>
+              <label>文内问答模型</label>
               <input value={form.fast_model || ''} onChange={e => setForm({ ...form, fast_model: e.target.value })} placeholder="留空复用主模型" />
             </div>
             <div className="form-group" style={{ marginTop: 0 }}>
-              <label>核验模型</label>
+              <label>独立复核模型</label>
               <input value={form.reviewer_model || ''} onChange={e => setForm({ ...form, reviewer_model: e.target.value })} placeholder="留空复用主模型" />
             </div>
           </div>

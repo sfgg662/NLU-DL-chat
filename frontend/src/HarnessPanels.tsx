@@ -98,7 +98,7 @@ export function IntentSelectionToolbar({
       ? { label: '拆解公式', prompt: '请拆解这段公式中每个符号的含义与推导过程', intent: 'formula', useCritic: false, branchKind: 'formula' }
       : kind === 'code'
         ? { label: '检查代码', prompt: '检查这段代码在边界输入、并发或异常情况下的潜在问题与改进写法', intent: 'code_bug', useCritic: false, branchKind: 'code_bug' }
-        : { label: '核验', prompt: '请独立审视这段表述是否存在隐含前提遗漏、漏洞或不严谨之处', intent: 'critic', useCritic: true, branchKind: 'critic' };
+        : { label: '复核', prompt: '请检查这段表述是否存在遗漏、边界问题或不严谨之处', intent: 'critic', useCritic: true, branchKind: 'critic' };
 
   return (
     <div
@@ -150,9 +150,9 @@ export function BranchResolutionBar({
     <div className="patch-diff-box" data-testid="patch-diff-preview">
       <div className="patch-diff-head">
         <span>
-          <MergeIcon size={12} /> 局部修订预览
+          <MergeIcon size={12} /> 更新原文预览
         </span>
-        <button type="button" onClick={onCancelPatch} aria-label="关闭修订预览">
+        <button type="button" onClick={onCancelPatch} aria-label="关闭预览">
           <CloseIcon size={13} />
         </button>
       </div>
@@ -174,7 +174,7 @@ export function BranchResolutionBar({
           value={editedSummary}
           onChange={e => setEditedSummary(e.target.value)}
           placeholder="一句话说明…"
-          aria-label="合流摘要"
+          aria-label="修订说明"
         />
         <button type="button" className="secondary compact-btn" onClick={onCancelPatch}>
           取消
@@ -265,22 +265,18 @@ export function TopologyTreePanel({
           </div>
         </div>
 
-        {metrics && metrics.branch_count > 0 && (
-          <div className="tree-meta-line" data-testid="harness-metrics-card">
-            已隔离 {metrics.saved_percent}% 支线上下文 · 最深 L{metrics.max_depth}
-          </div>
-        )}
-
         <div className="trajectory-list tree-node-list">
           {ordered.map(node => {
             const stateBadge =
               node.resolution_state === 'merged'
-                ? '已修订'
+                ? '已更新'
                 : node.resolution_state === 'annotated'
                   ? '批注'
                   : node.branch_kind === 'critic'
-                    ? '核验'
-                    : `L${node.depth}`;
+                    ? '复核'
+                    : node.depth > 1
+                      ? `第${node.depth}层`
+                      : '问答';
             return (
               <button
                 type="button"
@@ -304,7 +300,7 @@ export function TopologyTreePanel({
 
         {tree.length > 0 && (
           <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
-            <DownloadIcon size={12} /> 导出探索纪要 (.md)
+            <DownloadIcon size={12} /> 导出笔记 (.md)
           </button>
         )}
       </div>
@@ -400,9 +396,9 @@ export function SessionDistillModal({
         <div className="modal-heading">
           <div>
             <div className="eyebrow">EXPORT NOTES</div>
-            <h2>导出探索纪要</h2>
+            <h2>导出阅读笔记</h2>
             <p>
-              已整合主线问答、局部修订与 {metrics?.branch_count || 0} 个文内分支结论。
+              已整理主对话与 {metrics?.branch_count || 0} 个文内问答记录。
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭导出弹窗">
