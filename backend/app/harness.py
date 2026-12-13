@@ -381,7 +381,7 @@ def compress_branch_turn_summary(messages: list[dict[str, Any]], quote: str, dep
     asst_ans = [m['content'].strip() for m in messages if m['role'] == 'assistant' and m['content'].strip()]
     first_q = (user_qs[0] if user_qs else '细节追问')[:60]
     last_a = re.sub(r'\s+', ' ', asst_ans[-1] if asst_ans else '')[:140]
-    return f"[L{depth} 祖先分支压缩摘要] 针对「{quote[:45]}」曾追问「{first_q}」→ 关键结论：{last_a}"
+    return f"[第{depth}层文内问答摘要] 针对「{quote[:45]}」曾提问「{first_q}」→ 结论：{last_a}"
 
 
 def compute_harness_metrics(

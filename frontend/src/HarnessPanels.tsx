@@ -246,20 +246,20 @@ export function TopologyTreePanel({
         type="button"
         className="trajectory-toggle"
         onClick={onToggleOpen}
-        aria-label="展开对话脉络"
-        title="对话脉络与分支树"
+        aria-label="展开提问导航"
+        title="提问导航"
       >
         <LayersIcon size={16} aria-hidden="true" />
       </button>
 
       <div className="trajectory-panel harness-tree-panel">
         <div className="trajectory-title tree-header-bar">
-          <span>对话脉络</span>
+          <span>提问导航</span>
           <div className="tree-header-right">
             <small>
               {navCount} 问 · {tree.length} 分支
             </small>
-            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起对话脉络">
+            <button type="button" className="tree-collapse-btn" onClick={onToggleOpen} title="收起" aria-label="收起提问导航">
               ×
             </button>
           </div>
@@ -295,12 +295,12 @@ export function TopologyTreePanel({
               </button>
             );
           })}
-          {!ordered.length && <p className="side-hint">框选回答中的片段即可展开多级文内分支。</p>}
+          {!ordered.length && <p className="side-hint">提问后可在这里快速跳转。</p>}
         </div>
 
         {tree.length > 0 && (
           <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
-            <DownloadIcon size={12} /> 导出笔记 (.md)
+            <DownloadIcon size={12} /> 导出笔记
           </button>
         )}
       </div>
@@ -326,12 +326,12 @@ export function SourceSliceDrawer({
       <div className="modal slice-drawer-modal" onMouseDown={e => e.stopPropagation()} data-testid="source-slice-modal">
         <div className="modal-heading">
           <div>
-            <div className="eyebrow">DOCUMENT · {docType.toUpperCase()}</div>
+            <div className="eyebrow">DOCUMENT PREVIEW</div>
             <h2>
               <FileIcon size={17} style={{ verticalAlign: '-3px', marginRight: '6px' }} />
               {docTitle}
             </h2>
-            <p>已提取 {slices.length} 个文本切片，回答时自动按相关性检索引用。</p>
+            <p>共提取 {slices.length} 段参考内容，提问时将自动检索相关片段。</p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭原文预览">
             ×
@@ -396,9 +396,9 @@ export function SessionDistillModal({
         <div className="modal-heading">
           <div>
             <div className="eyebrow">EXPORT NOTES</div>
-            <h2>导出阅读笔记</h2>
+            <h2>导出笔记</h2>
             <p>
-              已整理主对话与 {metrics?.branch_count || 0} 个文内问答记录。
+              已整理主对话与 {metrics?.branch_count || 0} 条文内问答。
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭导出弹窗">

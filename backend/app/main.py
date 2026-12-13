@@ -179,7 +179,7 @@ def client(s, for_reviewer: bool = False):
     if not key and is_local_no_key_url(base_url):
         key = 'ollama-local'
     if not key:
-        raise HTTPException(400, '请先在设置中配置 API Key，或通过 OpenRouter 官方入口登录 / 连接本机 Ollama')
+        raise HTTPException(400, '请先在设置中填写 API Key，或通过 OpenRouter 登录、连接本机 Ollama')
     return OpenAI(api_key=key, base_url=base_url or None, timeout=90)
 
 
@@ -554,7 +554,7 @@ def branch(id: str, body: Branch):
         parent = convo(c, id)
         parent_depth = int(parent.get('depth') or (1 if parent.get('parent_id') else 0))
         if parent_depth >= 5:
-            raise HTTPException(400, '分支层级已达最大深度（5 级），建议先提炼结论或回到上级追问')
+            raise HTTPException(400, '当前文内问答层级已达上限（5 层），请返回上级继续提问')
         m = c.execute('SELECT * FROM messages WHERE id=? AND conversation_id=?', (body.source_message_id, id)).fetchone()
         if not m or m['role'] != 'assistant' or m['status'] != 'complete':
             raise HTTPException(400, '请选择已完成的模型回复')

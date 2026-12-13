@@ -323,7 +323,7 @@ function App() {
           const exchanged = await api<Settings>('/auth/openrouter/exchange', json('POST', { code: oauthCode, code_verifier: verifier }));
           setSettings({ ...exchanged, api_key: '' });
           setSearch(exchanged.search);
-          setNotice('已通过 OpenRouter 官方入口完成连接');
+          setNotice('已连接 OpenRouter');
         } else {
           const s = await api<Settings>('/settings');
           setSettings({ ...s, api_key: '' });
@@ -381,7 +381,7 @@ function App() {
 
   function ensureConfigured(): boolean {
     if (isConfigured) return true;
-    openSettingsModal('请先填写 API Key，或通过 OpenRouter 官方入口登录 / 连接本机 Ollama 后开始对话。');
+    openSettingsModal('请先填写 API Key，或通过 OpenRouter 登录、连接本机 Ollama 后再开始对话。');
     return false;
   }
 
@@ -467,11 +467,11 @@ function App() {
     const form = new FormData();
     form.append('root_id', current.id);
     form.append('file', file);
-    setNotice('正在解析文档…');
+    setNotice('正在读取文档…');
     try {
       await api('/documents', { method: 'POST', body: form });
       await loadRoot(current.id);
-      setNotice('参考材料已就绪（点击左侧文件名可预览切片）');
+      setNotice('文档已就绪');
     } catch (err) {
       setError(String(err));
       setNotice('');
@@ -828,7 +828,7 @@ function App() {
       await api(`/branches/${branchId}/annotate`, json('POST', { note: '' }));
       await loadRoot(current.id);
       await loadBranch(branchId);
-      setNotice('已保存为行内批注');
+      setNotice('已存为批注');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -858,7 +858,7 @@ function App() {
       setPatchProposal(null);
       await loadRoot(current.id);
       await loadBranch(branchId);
-      setNotice('已更新对应段落（可随时撤销）');
+      setNotice('已更新原回答');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -873,7 +873,7 @@ function App() {
       await api(`/revisions/${revisionId}/undo`, json('POST', {}));
       await loadRoot(current.id);
       if (branchId) await loadBranch(branchId);
-      setNotice('已撤销修订，恢复原内容');
+      setNotice('已撤销修订');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -959,7 +959,7 @@ function App() {
                 >
                   <PinIcon size={12} />
                   <span>
-                    <strong>批注</strong>（{a.quote.slice(0, 20)}{a.quote.length > 20 ? '…' : ''}）：{a.resolution_note}
+                    <strong>批注：</strong>{a.resolution_note}
                   </span>
                 </button>
               ))}
@@ -967,11 +967,11 @@ function App() {
                 <div key={rev.id} className="inline-revision-strip" data-testid={`inline-revision-${rev.id}`}>
                   <span>
                     <MergeIcon size={12} />
-                    <strong>已修订：</strong>
+                    <strong>已更新：</strong>
                     {rev.summary}
                   </span>
                   <button type="button" className="undo-rev-btn" onClick={() => undoMessageRevision(rev.id)} data-testid={`undo-revision-${rev.id}`}>
-                    <UndoIcon size={11} /> 撤销修订
+                    <UndoIcon size={11} /> 撤销
                   </button>
                 </div>
               ))}
@@ -1059,7 +1059,7 @@ function App() {
                 className={`doc ${d.status === 'ready' ? 'doc-clickable' : ''}`}
                 key={d.id}
                 onClick={() => d.status === 'ready' && openDocumentSlices(d.id)}
-                title={d.status === 'ready' ? `${d.filename}（点击预览切片）` : d.filename}
+                title={d.status === 'ready' ? `${d.filename}（点击查看内容）` : d.filename}
                 data-testid={`doc-item-${d.filename}`}
               >
                 <FileIcon size={15} aria-hidden="true" />
@@ -1086,7 +1086,7 @@ function App() {
         <header>
           <div>
             <strong>{current?.title_status === 'pending' ? <TitleLoading /> : current?.title || '你的阅读工作台'}</strong>
-            {!current && <small>一个更从容的阅读与思考空间</small>}
+            {!current && <small>一个更从容的阅读空间</small>}
           </div>
           <div className="header-actions">
             <span
@@ -1128,17 +1128,17 @@ function App() {
               <div className="steps-clickable" onClick={() => openSettingsModal()} role="button" tabIndex={0}>
                 <b>01</b>
                 <strong>配置模型</strong>
-                <small>{isConfigured ? `已连接 ${settings.model}` : '填入 API Key 或通过官方入口登录'}</small>
+                <small>{isConfigured ? `已连接 ${settings.model}` : '在设置中填写 API Key'}</small>
               </div>
               <div>
                 <b>02</b>
                 <strong>上传文档</strong>
-                <small>支持 PDF、Word、Markdown 与代码</small>
+                <small>添加 PDF、Word、Markdown 或代码作为参考</small>
               </div>
               <div>
                 <b>03</b>
                 <strong>框选追问</strong>
-                <small>在上下文中多级追问、批注与修订</small>
+                <small>在上下文中探索细节</small>
               </div>
             </div>
           </div>
@@ -1149,12 +1149,12 @@ function App() {
                 {!current.messages.length && (
                   <div className="empty-chat">
                     <div className="empty-icon">✦</div>
-                    <h2>今天想读什么，或讨论什么？</h2>
-                    <p>可关联左侧 PDF、Word、Markdown 或代码文件，也可直接提问。</p>
+                    <h2>今天想读懂什么？</h2>
+                    <p>上传一份文档，或者直接输入你的问题。</p>
                     <div className="hint-card">
                       {isConfigured
-                        ? '小提示：框选回复中的任意内容，可在原处展开多级问答，也可将结论存为批注或更新到原文。'
-                        : '请先点击右上角「配置模型」，填入 API Key 或通过 OpenRouter 官方入口登录后开始对话。'}
+                        ? '小提示：框选回答中的文字，就能在原处追问。'
+                        : '请先在设置中配置 API Key 或登录模型服务，即可开始对话。'}
                     </div>
                   </div>
                 )}
@@ -1213,7 +1213,7 @@ function App() {
                   )}
                 </div>
               </div>
-              <div className="disclaimer">AI 生成的内容可能存在错误，请核对重要结论。</div>
+              <div className="disclaimer">AI 生成的内容可能存在错误，请核对重要信息。</div>
             </div>
           </>
         )}
@@ -1640,15 +1640,15 @@ function SettingsDialog({
       <div className="modal" onMouseDown={e => e.stopPropagation()}>
         <div className="modal-heading">
           <div>
-            <div className="eyebrow">SETTINGS</div>
+            <div className="eyebrow">PERSONALIZE YOUR SPACE</div>
             <h2>设置</h2>
-            <p>配置 API Key、通过 OpenRouter 官方登录，或连接本机 Ollama。</p>
+            <p>配置你的模型连接，开始阅读与思考。</p>
           </div>
           <button onClick={close}>×</button>
         </div>
 
         <div className="form-group">
-          <label>服务商</label>
+          <label>快速配置</label>
           <div className="provider-options preset-grid">
             {quickPresets.map(p => (
               <button
@@ -1679,7 +1679,7 @@ function SettingsDialog({
               {form.has_api_key ? '已配置' : isLocalNoKeyUrl(form.base_url) ? '本机免填' : '未配置'}
               {form.base_url.includes('openrouter.ai') ? (
                 <button type="button" className="key-console-link" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
-                  官方登录获取 →
+                  OpenRouter 登录 →
                 </button>
               ) : matchedPreset?.key_url ? (
                 <a className="key-console-link" href={matchedPreset.key_url} target="_blank" rel="noreferrer">
@@ -1687,7 +1687,7 @@ function SettingsDialog({
                 </a>
               ) : (
                 <button type="button" className="key-console-link" onClick={() => void startOpenRouterOAuth()} data-testid="openrouter-oauth-btn">
-                  OpenRouter 官方登录 →
+                  OpenRouter 登录 →
                 </button>
               )}
             </span>
@@ -1721,7 +1721,7 @@ function SettingsDialog({
 
         <div className="form-group">
           <label>模型名称</label>
-          <input value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash、gpt-4.1-mini" />
+          <input value={form.model} onChange={e => setForm({ ...form, model: e.target.value })} placeholder="例如 deepseek-flash 或 gpt-4.1-mini" />
         </div>
 
         <details className="routing-subbox">
@@ -1745,7 +1745,7 @@ function SettingsDialog({
             <label>
               API Base URL <span>可选</span>
             </label>
-            <input value={form.base_url} onChange={e => setForm({ ...form, base_url: e.target.value })} placeholder="留空使用 OpenAI 官方地址，或填 /v1 地址" />
+            <input value={form.base_url} onChange={e => setForm({ ...form, base_url: e.target.value })} placeholder="使用 OpenAI 默认地址，或填写兼容接口地址" />
           </div>
           <div className="routing-grid">
             <div className="form-group" style={{ marginTop: 0 }}>
