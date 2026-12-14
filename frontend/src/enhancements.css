@@ -2,6 +2,8 @@
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown p { margin: .65em 0; }
+.user .markdown p { white-space: pre-line; }
+.composer textarea { display: block; }
 .markdown h1,.markdown h2,.markdown h3,.markdown h4 { color:#2b4030; line-height:1.4; margin:1.1em 0 .45em; }
 .markdown h1 { font-size:1.5em; }.markdown h2 { font-size:1.3em; }.markdown h3 { font-size:1.15em; }
 .markdown ul,.markdown ol { padding-left:1.6em; margin:.6em 0; }

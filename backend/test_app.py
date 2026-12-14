@@ -57,6 +57,78 @@ class AppTest(unittest.TestCase):
         main.DB, main.CONFIG = self.original_db, self.original_config
         self.temp.cleanup()
 
+    def test_glm_search_reasoning_images_and_document_context(self):
+        self.client.put('/api/settings', json={'provider': 'glm', 'protocol': 'chat_completions', 'model': 'glm-5.4', 'base_url': 'https://open.bigmodel.cn/api/paas/v4', 'api_key': 'glm-test'})
+        root = self.client.post('/api/conversations').json()['id']
+        document = self.client.post('/api/documents', data={'root_id': root}, files={'file': ('notes.txt', b'GlmSearchKeyword research evidence', 'text/plain')})
+        self.assertEqual(document.status_code, 200)
+        calls = []
+        class Completions:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                return iter([
+                    SimpleNamespace(choices=[], web_search=[{'link': 'https://example.com/source'}]),
+                    SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content='分析过程', content=None))]),
+                    SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content=None, content='回答内容'))]),
+                ])
+        fake = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+        pixmap = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 2, 2), 0)
+        png = pixmap.tobytes('png')
+        with patch.object(main, 'client', return_value=fake):
+            response = self.client.post(f'/api/conversations/{root}/messages-with-images', data={'content': 'GlmSearchKeyword', 'search': 'true', 'reasoning': 'true'}, files={'images': ('test.png', io.BytesIO(png), 'image/png')})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('分析过程', response.text)
+            self.assertIn('https://example.com/source', response.text)
+            self.assertIn('tool_event', response.text)
+            request = calls[-1]
+            self.assertEqual(request['extra_body']['thinking']['type'], 'enabled')
+            self.assertEqual(request['extra_body']['tools'][0]['type'], 'web_search')
+            self.assertTrue(any('GlmSearchKeyword research evidence' in str(m['content']) for m in request['messages']))
+            self.assertTrue(any(isinstance(m['content'], list) and any(p['type'] == 'image_url' for p in m['content']) for m in request['messages']))
+            response = self.client.post(f'/api/conversations/{root}/messages', json={'content': '不展示思考', 'reasoning': False})
+            self.assertEqual(calls[-1]['extra_body']['thinking']['type'], 'enabled')
+            self.assertNotIn('分析过程', response.text)
+            self.assertNotIn('tools', calls[-1]['extra_body'])
+        self.assertFalse(main.supports_images('glm-5.3'))
+        self.assertTrue(main.supports_images('glm-5.3-flash'))
+        self.assertEqual(main.glm_thinking_options('glm-4.7', False)['type'], 'disabled')
+
+    def test_qwen_search_thinking_images_and_document_context(self):
+        self.client.put('/api/settings', json={'provider': 'qwen', 'protocol': 'chat_completions', 'model': 'qwen3.7-plus', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'api_key': 'qwen-test'})
+        root = self.client.post('/api/conversations').json()['id']
+        doc = self.client.post('/api/documents', data={'root_id': root}, files={'file': ('notes.txt', b'QwenKeyword example document evidence', 'text/plain')})
+        self.assertEqual(doc.status_code, 200)
+        calls = []
+        class Completions:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                return iter([
+                    SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content='思考片段', content=None))]),
+                    SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content=None, content='回答内容'))]),
+                    SimpleNamespace(choices=[], usage={'x_tools': {'search': {'count': 1}}}),
+                ])
+        fake = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+        pixmap = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 2, 2), 0)
+        with patch.object(main, 'client', return_value=fake):
+            response = self.client.post(f'/api/conversations/{root}/messages-with-images', data={'content': 'QwenKeyword', 'search': 'true', 'reasoning': 'true'}, files={'images': ('test.png', io.BytesIO(pixmap.tobytes('png')), 'image/png')})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('思考片段', response.text)
+            self.assertIn('qwen-web-search', response.text)
+            self.assertNotIn('参考来源', response.text)
+            request = calls[-1]
+            self.assertEqual(request['extra_body'], {'enable_thinking': True, 'enable_search': True, 'include_tool_usage': True})
+            self.assertEqual(request['stream_options'], {'include_usage': True})
+            self.assertTrue(any('QwenKeyword example document evidence' in str(m['content']) for m in request['messages']))
+            self.assertTrue(any(isinstance(m['content'], list) and any(p['type'] == 'image_url' for p in m['content']) for m in request['messages']))
+            response = self.client.post(f'/api/conversations/{root}/messages', json={'content': '不搜索', 'reasoning': False})
+            self.assertEqual(calls[-1]['extra_body'], {'enable_thinking': False})
+            self.assertNotIn('qwen-web-search', response.text)
+            self.assertNotIn('思考片段', response.text)
+        self.assertTrue(main.supports_images('qwen3.7-plus'))
+        self.assertFalse(main.supports_images('qwen-plus'))
+        self.assertTrue(main.qwen_supports_thinking('qwen-plus'))
+        self.assertFalse(main.qwen_supports_thinking('qwen-max'))
+
     def test_settings_branches_navigation_and_pdf(self):
         client = self.client
         self.assertTrue(client.put('/api/settings', json={'model':'fake','api_key':'secret'}).json()['has_api_key'])
@@ -298,7 +370,7 @@ class AppTest(unittest.TestCase):
         pixmap=fitz.Pixmap(fitz.csRGB,fitz.IRect(0,0,2,2),0);png=pixmap.tobytes('png')
         response=self.client.post('/api/conversations/start',data={'content':'解释'},files={'images':('image.png',io.BytesIO(png),'image/png')})
         self.assertEqual(response.status_code,400)
-        self.assertIn('deepseek-flash',response.text)
+        self.assertIn('视觉输入', response.json()['detail'])
         invalid=self.client.post('/api/conversations/start',data={'content':'解释'},files={'images':('bad.png',b'not an image','image/png')})
         self.assertEqual(invalid.status_code,400)
         self.assertEqual(len(self.client.get('/api/conversations').json()),before)

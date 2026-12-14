@@ -34,6 +34,14 @@
 .side-hint, .local-label { color:#aaa1bd; }
 .documents, .settings-button { border-color:#e3ddf2; }
 .doc { color:#776f92; }.doc i { color:#9d8fc3; }
+.chat-list { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.chat-list:hover { scrollbar-color: #c4b7dd transparent; }
+.chat-list::-webkit-scrollbar { width: 6px; }
+.chat-list::-webkit-scrollbar-track { background: transparent; }
+.chat-list::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
+.chat-list:hover::-webkit-scrollbar-thumb { background: #c4b7dd; }
+.chat-list::-webkit-scrollbar-thumb:hover { background: #a997ce; }
+.chat-list::-webkit-scrollbar-button { display: none; }
 .upload { border-color:#d3c9eb; color:#8c7fae; }
 .upload:hover { background:#eae5fa; }
 
