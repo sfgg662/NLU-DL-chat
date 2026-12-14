@@ -9,6 +9,7 @@ import {
   CloseIcon,
   FileIcon,
   UndoIcon,
+  TrashIcon,
 } from './Icons';
 
 export type SelectionIntentKind = 'formula' | 'code' | 'general';
@@ -327,27 +328,33 @@ export type RootTurnItem = {
 
 export function TopologyTreePanel({
   open,
+  width,
+  onResize,
   onClose,
   rootTurns,
   tree,
-  metrics,
   activeBranchId,
   activeRootUserId,
   onSelectRootTurn,
   onSelectBranchNode,
   onToggleBranchMemory,
+  onDeleteBranch,
+  deleteDisabled,
   onOpenDistill,
 }: {
   open: boolean;
+  width: number;
+  onResize: (width: number) => void;
   onClose: () => void;
   rootTurns: RootTurnItem[];
   tree: TreeNodeItem[];
-  metrics?: HarnessMetrics;
   activeBranchId: string | null;
   activeRootUserId: string | null;
   onSelectRootTurn: (turn: RootTurnItem) => void;
   onSelectBranchNode: (node: TreeNodeItem) => void;
   onToggleBranchMemory: (branchId: string, include: boolean) => void;
+  onDeleteBranch: (branchId: string) => void;
+  deleteDisabled: boolean;
   onOpenDistill: () => void;
 }) {
   if (!open) return null;
@@ -367,8 +374,6 @@ export function TopologyTreePanel({
       childrenByParent.set(node.parent_id, list);
     }
   }
-
-  const rememberedCount = tree.filter(n => n.include_in_main || n.resolution_state === 'merged').length;
 
   function renderBranchSubtree(node: TreeNodeItem): React.ReactNode {
     attachedIds.add(node.id);
@@ -400,7 +405,10 @@ export function TopologyTreePanel({
               <span className="tree-node-title">{node.first_question || node.title}</span>
             </div>
             {quoteClean && <div className="tree-node-quote">「{quoteClean}」</div>}
-            {node.resolution_note && <div className="tree-node-note">{node.resolution_note}</div>}
+          </button>
+          <button type="button" className="tree-delete-btn" disabled={deleteDisabled}
+            onClick={() => onDeleteBranch(node.id)} title="删除分支" aria-label="删除分支">
+            <TrashIcon size={14} aria-hidden="true" />
           </button>
           <label
             className={`tree-mem-toggle ${isRemembered ? 'on' : ''}`}
@@ -444,25 +452,27 @@ export function TopologyTreePanel({
   const orphanNodes = tree.filter(n => n.depth === 1 && !attachedIds.has(n.id));
 
   return (
-    <aside className="topology-sidebar" data-testid="topology-tree-aside" aria-label="思考脉络">
+    <aside className="topology-sidebar" style={{ width }} data-testid="topology-tree-aside" aria-label="思考脉络">
+      <div className="topology-resizer" role="separator" aria-label="调整思考脉络宽度" aria-orientation="vertical"
+        aria-valuemin={240} aria-valuemax={Math.max(240, Math.min(700, window.innerWidth - 320))} aria-valuenow={width} tabIndex={0}
+        onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); e.preventDefault(); }}
+        onPointerMove={e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          onResize(Math.max(240, Math.min(700, window.innerWidth - 320, window.innerWidth - e.clientX)));
+        }}
+        onKeyDown={e => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          onResize(Math.max(240, Math.min(700, window.innerWidth - 320, width + (e.key === 'ArrowLeft' ? 20 : -20))));
+        }} />
       <div className="topology-sidebar-head">
         <div>
           <strong>思考脉络</strong>
-          <small>
-            {rootTurns.length} 主问 · {tree.length} 分支
-          </small>
         </div>
         <button type="button" className="tree-collapse-btn" onClick={onClose} title="收起侧栏" aria-label="收起思考脉络">
           ×
         </button>
       </div>
-
-      {metrics && metrics.branch_count > 0 && (
-        <div className="topology-summary-strip" data-testid="harness-metrics-card">
-          <span>最深 {metrics.max_depth} 层 · 主线精简 {metrics.saved_percent}%</span>
-          <span>已记住 {rememberedCount} 条</span>
-        </div>
-      )}
 
       <div className="topology-tree-scroll">
         {rootRendered}
@@ -472,7 +482,7 @@ export function TopologyTreePanel({
 
       {(rootTurns.length > 0 || tree.length > 0) && (
         <div className="topology-sidebar-foot">
-          <button type="button" className="tree-distill-btn" onClick={onOpenDistill} data-testid="tree-distill-btn">
+          <button type="button" className="tree-distill-btn" onClick={() => onOpenDistill()} data-testid="tree-distill-btn">
             <DownloadIcon size={12} /> 导出笔记 (.md)
           </button>
         </div>
@@ -602,12 +612,10 @@ export function SourceSliceDrawer({
 export function SessionDistillModal({
   title,
   markdown,
-  metrics,
   onClose,
 }: {
   title: string;
   markdown: string;
-  metrics?: HarnessMetrics;
   onClose: () => void;
 }) {
   const [rawMode, setRawMode] = useState(false);
@@ -640,9 +648,6 @@ export function SessionDistillModal({
           <div>
             <div className="eyebrow">EXPORT NOTES</div>
             <h2>导出笔记</h2>
-            <p>
-              已整理主对话与 {metrics?.branch_count || 0} 条文内问答。
-            </p>
           </div>
           <button type="button" onClick={onClose} aria-label="关闭导出弹窗">
             ×

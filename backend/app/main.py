@@ -136,11 +136,49 @@ def add_citation(sources, annotation):
         pass
 
 
-def settings():
+PROVIDER_IDS = {'deepseek', 'openai', 'openrouter', 'ollama', 'glm', 'qwen'}
+
+
+def infer_provider(config):
+    url = str(config.get('base_url') or '').lower()
+    model = str(config.get('model') or '').lower()
+    if 'openrouter.ai' in url:
+        return 'openrouter'
+    if 'deepseek.com' in url or (not url and model.startswith('deepseek-')):
+        return 'deepseek'
+    if 'bigmodel.cn' in url:
+        return 'glm'
+    if 'dashscope.aliyuncs.com' in url or 'maas.aliyuncs.com' in url:
+        return 'qwen'
+    if url and 'openai.com' not in url:
+        return 'ollama'
+    return 'openai'
+
+
+def settings_store():
     try:
-        return json.loads(CONFIG.read_text(encoding='utf-8'))
+        data = json.loads(CONFIG.read_text(encoding='utf-8'))
     except (FileNotFoundError, ValueError):
-        return {}
+        data = {}
+    if isinstance(data.get('profiles'), dict):
+        return data
+    provider = infer_provider(data)
+    return {'active_provider': provider, 'profiles': {provider: data} if data else {}}
+
+
+def settings(provider=None):
+    store = settings_store()
+    provider = provider or store.get('active_provider', 'openai')
+    profiles = store.get('profiles', {})
+    return {**profiles.get(provider, {}), 'provider': provider, '_profile_exists': provider in profiles}
+
+
+def write_profile(provider, profile, *, activate=False):
+    store = settings_store()
+    store.setdefault('profiles', {})[provider] = {k: v for k, v in profile.items() if k not in ('provider', '_profile_exists')}
+    if activate:
+        store['active_provider'] = provider
+    CONFIG.write_text(json.dumps(store, ensure_ascii=False), encoding='utf-8')
 
 
 def is_local_no_key_url(base_url: str) -> bool:
@@ -160,6 +198,8 @@ def public_settings(s):
     base_url = s.get('base_url', '')
     has_key = bool(s.get('api_key'))
     return {
+        'provider': s.get('provider', infer_provider(s)),
+        'profile_exists': s.get('_profile_exists', True),
         'protocol': protocol,
         'model': s.get('model', 'gpt-4.1-mini'),
         'fast_model': s.get('fast_model', ''),
@@ -199,6 +239,7 @@ def convo(c, id):
 
 
 class Settings(BaseModel):
+    provider: str = ''
     protocol: str = 'responses'
     model: str = 'gpt-4.1-mini'
     fast_model: str = ''
@@ -250,8 +291,10 @@ class OpenRouterExchangeIn(BaseModel):
 
 
 @app.get('/api/settings')
-def get_settings():
-    return public_settings(settings())
+def get_settings(provider: str = ''):
+    if provider and provider not in PROVIDER_IDS:
+        raise HTTPException(400, '不支持的服务商')
+    return public_settings(settings(provider or None))
 
 
 @app.put('/api/settings')
@@ -260,22 +303,28 @@ def put_settings(body: Settings):
         raise HTTPException(400, '请输入模型名称')
     if body.protocol not in ('responses', 'chat_completions'):
         raise HTTPException(400, '不支持的协议类型')
-    prev = settings()
+    provider = body.provider or infer_provider(body.model_dump())
+    if provider not in PROVIDER_IDS:
+        raise HTTPException(400, '不支持的服务商')
+    prev = settings(provider)
     s = body.model_dump()
     s['api_key'] = body.api_key.strip() or prev.get('api_key', '')
     s['reviewer_api_key'] = body.reviewer_api_key.strip() or prev.get('reviewer_api_key', '')
     validate_api_key_format(s['api_key'])
     validate_api_key_format(s['reviewer_api_key'])
-    CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
+    s['provider'] = provider
+    write_profile(provider, s, activate=True)
     return public_settings(s)
 
 
 @app.delete('/api/settings/api-key')
-def delete_key():
-    s = settings()
+def delete_key(provider: str = ''):
+    if provider and provider not in PROVIDER_IDS:
+        raise HTTPException(400, '不支持的服务商')
+    s = settings(provider or None)
     s.pop('api_key', None)
     s.pop('reviewer_api_key', None)
-    CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
+    write_profile(s['provider'], s)
     return public_settings(s)
 
 
@@ -283,7 +332,10 @@ def delete_key():
 def test_settings(body: Settings):
     if body.protocol not in ('responses', 'chat_completions'):
         raise HTTPException(400, '不支持的协议类型')
-    prev = settings()
+    provider = body.provider or infer_provider(body.model_dump())
+    if provider not in PROVIDER_IDS:
+        raise HTTPException(400, '不支持的服务商')
+    prev = settings(provider)
     s = body.model_dump()
     s['api_key'] = body.api_key.strip() or prev.get('api_key', '')
     try:
@@ -334,7 +386,7 @@ def openrouter_oauth_exchange(body: OpenRouterExchangeIn):
     if not code:
         raise HTTPException(400, '缺少授权码')
     api_key = exchange_openrouter_code(code, body.code_verifier.strip())
-    prev = settings()
+    prev = settings('openrouter')
     prev_model = prev.get('model', '')
     next_model = prev_model if '/' in prev_model else 'openai/gpt-4.1-mini'
     s = {
@@ -347,7 +399,8 @@ def openrouter_oauth_exchange(body: OpenRouterExchangeIn):
         'api_key': api_key,
         'search': bool(prev.get('search', False)),
     }
-    CONFIG.write_text(json.dumps(s, ensure_ascii=False), encoding='utf-8')
+    s['provider'] = 'openrouter'
+    write_profile('openrouter', s, activate=True)
     return public_settings(s)
 
 
@@ -553,6 +606,27 @@ def delete_conversation(id: str):
     return {'ok': True}
 
 
+@app.delete('/api/branches/{branch_id}')
+def delete_branch(branch_id: str):
+    with db() as c:
+        br = convo(c, branch_id)
+        if not br['parent_id']:
+            raise HTTPException(400, '不能通过此接口删除主对话')
+        ids = [r['id'] for r in c.execute(
+            """WITH RECURSIVE subtree(id) AS (
+                SELECT id FROM conversations WHERE id=?
+                UNION ALL SELECT c.id FROM conversations c JOIN subtree s ON c.parent_id=s.id
+            ) SELECT id FROM subtree""", (branch_id,))]
+        placeholders = ','.join('?' for _ in ids)
+        c.execute(f'UPDATE message_revisions SET branch_id=NULL WHERE branch_id IN ({placeholders})', ids)
+        c.execute(f'DELETE FROM message_revisions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id IN ({placeholders}))', ids)
+        c.execute(f'DELETE FROM message_images WHERE message_id IN (SELECT id FROM messages WHERE conversation_id IN ({placeholders}))', ids)
+        c.execute(f'DELETE FROM anchors WHERE id IN (SELECT anchor_id FROM conversations WHERE id IN ({placeholders}))', ids)
+        c.execute(f'DELETE FROM messages WHERE conversation_id IN ({placeholders})', ids)
+        c.execute(f'DELETE FROM conversations WHERE id IN ({placeholders})', ids)
+    return {'ok': True, 'deleted_ids': ids}
+
+
 @app.get('/api/messages/{message_id}/images/{image_id}')
 def message_image(message_id: str, image_id: str):
     with db() as c:
@@ -679,9 +753,34 @@ def supports_images(model: str, protocol: str = 'responses'):
     low = model.lower().strip()
     if low in ('deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'):
         return True
+    if re.search(r'(^|/)glm-(?:5\.4(?:$|[-:])|5\.3-flash(?:$|[-:])|5v(?:$|[-:])|4\.(?:1|5|6)v(?:$|[-:])|4v(?:$|[-:]))', low):
+        return True
+    if re.search(r'(^|/)qwen(?:4|3\.[5-9])(?:-|$)', low):
+        return True
     if any(v in low for v in ('gpt-4o', 'gpt-4.1', 'gpt-5', 'vl', 'vision', 'claude-3', 'claude-4', 'gemini')):
         return True
     return False
+
+
+def glm_thinking_options(model: str, requested: bool):
+    name = model.lower().rsplit('/', 1)[-1]
+    match = re.match(r'^glm-(\d+)(?:\.(\d+))?', name)
+    if not match or (int(match.group(1)), int(match.group(2) or 0)) < (4, 5):
+        return None
+    forced = bool(re.match(r'^glm-(?:5\.4(?:$|-)|5\.3(?:$|-))', name))
+    return {'type': 'enabled' if requested or forced else 'disabled', 'clear_thinking': True}
+
+
+def qwen_supports_thinking(model: str):
+    name = model.lower().rsplit('/', 1)[-1]
+    if name.startswith(('qwen-plus-character', 'qwen-flash-character')):
+        return False
+    if re.match(r'^qwen-(?:plus|flash)(?:$|-latest$)', name):
+        return True
+    if re.match(r'^qwen-(?:plus|flash)-\d{4}-\d{2}-\d{2}$', name):
+        date = name[-10:]
+        return date >= ('2025-04-28' if name.startswith('qwen-plus-') else '2025-07-28')
+    return bool(re.match(r'^qwen(?:4|3(?:\.[5-9])?)(?:-|$)', name))
 
 
 def save_document(c, root_id, document):
@@ -711,6 +810,19 @@ async def upload_document(root_id: str = Form(...), file: UploadFile = File(...)
         if root['parent_id']:
             raise HTTPException(400, '文档必须关联主会话')
         return save_document(c, root_id, document)
+
+
+@app.delete('/api/documents/{doc_id}')
+def delete_document(doc_id: str):
+    with db() as c:
+        doc = c.execute('SELECT id FROM documents WHERE id=?', (doc_id,)).fetchone()
+        if not doc:
+            raise HTTPException(404, '文档不存在')
+        c.execute('DELETE FROM chunk_meta WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id=?)', (doc_id,))
+        c.execute('DELETE FROM chunks WHERE document_id=?', (doc_id,))
+        c.execute('DELETE FROM document_meta WHERE document_id=?', (doc_id,))
+        c.execute('DELETE FROM documents WHERE id=?', (doc_id,))
+    return {'ok': True}
 
 
 @app.get('/api/documents/{doc_id}/slices')
@@ -935,7 +1047,7 @@ def send_message_impl(id: str, body: MessageIn, draft_documents=None, images=Non
         is_critic = body.use_critic or conversation.get('branch_kind') == 'critic' or body.intent == 'critic'
         active_model = pick_active_model(s, is_branch, is_critic)
         if images and not supports_images(active_model, protocol):
-            raise HTTPException(400, '当前模型不支持图片，请在设置中选择 deepseek-flash 或支持视觉的模型')
+            raise HTTPException(400, '当前模型不支持图片，请在设置中选择支持视觉输入的模型')
 
         mid, aid = uid(), uid()
         is_first = not is_branch and not c.execute("SELECT 1 FROM messages WHERE conversation_id=? AND role='user' LIMIT 1", (id,)).fetchone()
@@ -1001,13 +1113,52 @@ def send_message_impl(id: str, body: MessageIn, draft_documents=None, images=Non
 
             if protocol == 'chat_completions':
                 chat_msgs = flatten_input_for_chat_completions(context)
-                stream = sdk.chat.completions.create(model=active_model, messages=chat_msgs, stream=True)
+                glm = s.get('provider') == 'glm' and active_model.lower().rsplit('/', 1)[-1].startswith('glm-')
+                qwen = s.get('provider') == 'qwen' and active_model.lower().rsplit('/', 1)[-1].startswith('qwen')
+                kwargs = {'model': active_model, 'messages': chat_msgs, 'stream': True}
+                extra = {}
+                if glm:
+                    thinking = glm_thinking_options(active_model, body.reasoning)
+                    if thinking:
+                        extra['thinking'] = thinking
+                    if body.search:
+                        extra['tools'] = [{'type': 'web_search', 'web_search': {'enable': True, 'search_engine': 'search_std', 'search_result': True}}]
+                    if thinking and thinking['type'] == 'enabled' and not body.reasoning:
+                        yield 'data: ' + json.dumps({'type': 'notice', 'message': '当前 GLM 模型始终启用思考；按钮关闭时不显示思考内容。'}, ensure_ascii=False) + '\n\n'
+                if qwen:
+                    if qwen_supports_thinking(active_model):
+                        extra['enable_thinking'] = body.reasoning
+                    elif body.reasoning:
+                        yield 'data: ' + json.dumps({'type': 'notice', 'message': '当前 Qwen 模型未配置思考模式支持，请选择支持思考的模型。'}, ensure_ascii=False) + '\n\n'
+                    if body.search:
+                        extra['enable_search'] = True
+                        extra['include_tool_usage'] = True
+                        kwargs['stream_options'] = {'include_usage': True}
+                if extra:
+                    kwargs['extra_body'] = extra
+                stream = sdk.chat.completions.create(**kwargs)
                 for chunk in stream:
+                    if qwen and body.search:
+                        usage = field(chunk, 'usage') or {}
+                        search_usage = field(field(usage, 'x_tools') or {}, 'search') or {}
+                        search_count = field(search_usage, 'count', 0)
+                        if isinstance(search_count, (int, float)) and search_count > 0:
+                            event = {'id': 'qwen-web-search', 'area': 'body', 'kind': 'search', 'status': 'complete'}
+                            tool_events[event['id']] = event
+                            yield 'data: ' + json.dumps({'type': 'tool_event', 'event': event}, ensure_ascii=False) + '\n\n'
+                    if glm and body.search:
+                        results = field(chunk, 'web_search') or []
+                        if isinstance(results, list) and results:
+                            for result in results:
+                                add_citation(sources, {'url': field(result, 'link') or field(result, 'url')})
+                            event = {'id': 'glm-web-search', 'area': 'body', 'kind': 'search', 'status': 'complete', 'count': len(results)}
+                            tool_events[event['id']] = event
+                            yield 'data: ' + json.dumps({'type': 'tool_event', 'event': event}, ensure_ascii=False) + '\n\n'
                     if not getattr(chunk, 'choices', None):
                         continue
                     delta = chunk.choices[0].delta
                     r_piece = getattr(delta, 'reasoning_content', None)
-                    if r_piece:
+                    if r_piece and (body.reasoning or not (glm or qwen)):
                         reasoning_kind = 'content'
                         reasoning += r_piece
                         yield 'data: ' + json.dumps({'type': 'reasoning', 'text': r_piece, 'kind': 'content'}, ensure_ascii=False) + '\n\n'
@@ -1020,6 +1171,10 @@ def send_message_impl(id: str, body: MessageIn, draft_documents=None, images=Non
                     for start in range(0, len(text), 96):
                         yield 'data: ' + json.dumps({'type': 'delta', 'text': text[start:start + 96]}, ensure_ascii=False) + '\n\n'
                         time.sleep(0.01)
+                if glm and sources:
+                    citation_text = '\n\n参考来源：\n' + '\n'.join(f'- <{url}>' for url in sources)
+                    text += citation_text
+                    yield 'data: ' + json.dumps({'type': 'delta', 'text': citation_text}, ensure_ascii=False) + '\n\n'
 
             else:
                 kwargs = {'model': active_model, 'input': context, 'stream': True}
@@ -1304,13 +1459,6 @@ def distill_conversation(id: str):
         ensure_schema(c)
         target = convo(c, id)
         root = convo(c, target['root_id'])
-        root_messages = rows(c.execute('SELECT * FROM messages WHERE conversation_id=? AND status=? ORDER BY rowid', (root['id'], 'complete')))
-        docs = rows(
-            c.execute(
-                "SELECT d.*, COALESCE(dm.doc_type,'pdf') AS doc_type FROM documents d LEFT JOIN document_meta dm ON dm.document_id=d.id WHERE d.root_id=? ORDER BY d.rowid",
-                (root['id'],),
-            )
-        )
-        tree_nodes, metrics = build_conversation_tree_and_metrics(c, root['id'])
-        md = compile_distilled_markdown(root, root_messages, tree_nodes, docs, metrics)
-        return {'title': root['title'], 'markdown': md, 'metrics': metrics}
+        root_messages = rows(c.execute('SELECT role,content FROM messages WHERE conversation_id=? ORDER BY rowid', (root['id'],)))
+        md = compile_distilled_markdown(root_messages)
+        return {'title': root['title'], 'markdown': md}

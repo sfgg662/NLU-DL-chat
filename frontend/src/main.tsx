@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import logo from '../images/logo.png';
 import { createRoot } from 'react-dom/client';
 import MarkdownMessage from './MarkdownMessage';
+import { expandBranchToPointer, resizeBranchCorner } from './branchResize';
+import type { BranchBounds } from './branchResize';
 import ReasoningSummary from './ReasoningSummary';
 import ImageAttachments from './ImageAttachments';
 import {
@@ -21,6 +23,7 @@ import {
   PinIcon,
   MergeIcon,
   UndoIcon,
+  CloseIcon,
 } from './Icons';
 import ToolActivity, { type ToolEvent } from './ToolActivity';
 import {
@@ -114,6 +117,8 @@ type Preset = {
   key_url?: string;
 };
 type Settings = {
+  provider?: string;
+  profile_exists?: boolean;
   protocol?: string;
   model: string;
   fast_model?: string;
@@ -138,6 +143,17 @@ function isLocalNoKeyUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+function settingsProvider(settings: Settings): string {
+  if (settings.provider && ['deepseek', 'openai', 'openrouter', 'ollama', 'glm', 'qwen'].includes(settings.provider)) return settings.provider;
+  const url = settings.base_url.toLowerCase();
+  if (url.includes('openrouter.ai')) return 'openrouter';
+  if (url.includes('deepseek.com') || (!url && settings.model.toLowerCase().startsWith('deepseek-'))) return 'deepseek';
+  if (url.includes('bigmodel.cn')) return 'glm';
+  if (url.includes('dashscope.aliyuncs.com') || url.includes('maas.aliyuncs.com')) return 'qwen';
+  if (url && !url.includes('openai.com')) return 'ollama';
+  return 'openai';
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -215,7 +231,22 @@ function App() {
   const [text, setText] = useState(''),
     [branchText, setBranchText] = useState(''),
     [search, setSearch] = useState(false);
-  const [draftFiles, setDraftFiles] = useState<File[]>([]);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const input = composerInput.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = '0px';
+      input.style.height = `${Math.min(180, Math.max(48, input.scrollHeight))}px`;
+      input.style.overflowY = input.scrollHeight > 180 ? 'auto' : 'hidden';
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    if (input.parentElement) observer.observe(input.parentElement);
+    return () => observer.disconnect();
+  }, [text, current?.id]);
+  const [draftFiles, setDraftFiles] = useState<Array<{ id: string; file: File }>>([]);
+  const [topologyWidth, setTopologyWidth] = useState(318);
   const [images, setImages] = useState<File[]>([]),
     [branchImages, setBranchImages] = useState<File[]>([]);
   const imageInput = useRef<HTMLInputElement>(null),
@@ -224,6 +255,24 @@ function App() {
   const [busy, setBusy] = useState<string | null>(null),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  const [branchToDelete, setBranchToDelete] = useState<string | null>(null);
+  const [chatToDelete, setChatToDelete] = useState<string | null>(null);
+  const [displayNotice, setDisplayNotice] = useState('');
+  const [noticeHovered, setNoticeHovered] = useState(false);
+  useEffect(() => {
+    if (!notice || noticeHovered) return;
+    const timer = window.setTimeout(() => setNotice(''), 1000);
+    return () => window.clearTimeout(timer);
+  }, [notice, noticeHovered]);
+  useEffect(() => {
+    if (notice) {
+      setDisplayNotice(notice);
+      return;
+    }
+    setNoticeHovered(false);
+    const timer = window.setTimeout(() => setDisplayNotice(''), 220);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [selection, setSelection] = useState<{
     sourceConversationId: string;
     messageId: string;
@@ -238,6 +287,8 @@ function App() {
   const [draft, setDraft] = useState(''),
     [asking, setAsking] = useState(false),
     [cardPos, setCardPos] = useState({ x: 0, y: 0 });
+  const [cardSize, setCardSize] = useState({ width: 420, height: 445 });
+  const [expandCard, setExpandCard] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [chatMenu, setChatMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [rename, setRename] = useState<{ id: string; title: string } | null>(null);
@@ -249,7 +300,7 @@ function App() {
   const [collectedQuotes, setCollectedQuotes] = useState<CollectedQuote[]>([]);
   const [diffViewRev, setDiffViewRev] = useState<RevisionDetail | null>(null);
   const [sliceDrawer, setSliceDrawer] = useState<{ title: string; docType: string; slices: DocSliceItem[]; highlight?: string } | null>(null);
-  const [distillData, setDistillData] = useState<{ title: string; markdown: string; metrics?: HarnessMetrics } | null>(null);
+  const [distillData, setDistillData] = useState<{ title: string; markdown: string } | null>(null);
 
   const abort = useRef<AbortController | null>(null),
     closeTimer = useRef<number | undefined>(undefined),
@@ -257,6 +308,11 @@ function App() {
   const currentRef = useRef<Conversation | null>(current);
   currentRef.current = current;
   const drag = useRef<{ kind: 'draft' | 'card'; dx: number; dy: number } | null>(null);
+  const cardSizeRef = useRef(cardSize);
+  cardSizeRef.current = cardSize;
+  const resizeCard = useRef<{ corner: string; x: number; y: number; left: number; top: number; right: number; bottom: number } | null>(null);
+  const cardElement = useRef<HTMLDivElement>(null);
+  const expandOrigin = useRef<BranchBounds | null>(null);
 
   useEffect(() => {
     setReasoning(/^(deepseek-|o[134](?:-|$)|gpt-(?:5|6)(?:[.\-]|$))/i.test(settings.model.trim()));
@@ -264,10 +320,18 @@ function App() {
 
   useEffect(() => {
     const move = (e: PointerEvent) => {
+      if (resizeCard.current) {
+        const { corner, x, y, left, top, right, bottom } = resizeCard.current;
+        const dx = e.clientX - x, dy = e.clientY - y;
+        const bounds = resizeBranchCorner({ left, top, right, bottom }, corner, dx, dy, window.innerWidth, window.innerHeight);
+        setCardPos({ x: bounds.left, y: bounds.top });
+        setCardSize({ width: bounds.right - bounds.left, height: bounds.bottom - bounds.top });
+        return;
+      }
       if (!drag.current) return;
       const { kind, dx, dy } = drag.current;
-      const width = Math.min(460, window.innerWidth - 20),
-        height = kind === 'card' ? 500 : 270;
+      const width = kind === 'card' ? cardSizeRef.current.width : Math.min(460, window.innerWidth - 20),
+        height = kind === 'card' ? cardSizeRef.current.height : 270;
       const pos = {
         x: Math.max(8, Math.min(window.innerWidth - width - 8, e.clientX - dx)),
         y: Math.max(8, Math.min(window.innerHeight - height - 8, e.clientY - dy)),
@@ -277,21 +341,68 @@ function App() {
     };
     const up = () => {
       drag.current = null;
+      resizeCard.current = null;
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
     return () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
     };
   }, []);
 
+  useEffect(() => {
+    if (!expandCard) return;
+    const move = (e: PointerEvent) => {
+      const rect = cardElement.current?.getBoundingClientRect();
+      const origin = expandOrigin.current;
+      if (!rect || !origin) return;
+      const { left, top, right, bottom } = expandBranchToPointer(origin, e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+      if (left === rect.left && top === rect.top && right === rect.right && bottom === rect.bottom) return;
+      setCardPos({ x: left, y: top });
+      setCardSize({ width: right - left, height: bottom - top });
+    };
+    const stop = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); setExpandCard(false); };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') setExpandCard(false); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('contextmenu', stop, true);
+    window.addEventListener('keydown', escape);
+    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('contextmenu', stop, true); window.removeEventListener('keydown', escape); };
+  }, [expandCard]);
+
+  useEffect(() => { setExpandCard(false); }, [branchId]);
+
+  useEffect(() => {
+    const fit = () => {
+      setExpandCard(false);
+      setCardSize(size => ({ width: Math.min(size.width, window.innerWidth), height: Math.min(size.height, window.innerHeight) }));
+      setCardPos(pos => ({ x: Math.max(0, Math.min(pos.x, window.innerWidth - Math.min(cardSizeRef.current.width, window.innerWidth))), y: Math.max(0, Math.min(pos.y, window.innerHeight - Math.min(cardSizeRef.current.height, window.innerHeight))) }));
+    };
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+
   function startDrag(e: React.PointerEvent, kind: 'draft' | 'card') {
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
     const root = e.currentTarget.parentElement!.getBoundingClientRect();
     drag.current = { kind, dx: e.clientX - root.left, dy: e.clientY - root.top };
     if (kind === 'card') setPinned(true);
     e.preventDefault();
+  }
+
+  function startCardResize(e: React.PointerEvent, corner: string) {
+    if (e.button !== 0 || !cardElement.current) return;
+    const rect = cardElement.current.getBoundingClientRect();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeCard.current = { corner, x: e.clientX, y: e.clientY, left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    setExpandCard(false);
+    setPinned(true);
+    window.clearTimeout(closeTimer.current);
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   async function refreshList() {
@@ -430,7 +541,7 @@ function App() {
   }
 
   async function deleteChat(id: string) {
-    if (!window.confirm('删除这个会话及其文档和所有文内问答？')) return;
+    setChatToDelete(null);
     try {
       await api('/conversations/' + id, { method: 'DELETE' });
       if (current?.id === id) {
@@ -470,9 +581,10 @@ function App() {
       if (!hasAllowedDocExt(file.name)) setError('支持上传 PDF、Word (.docx)、Markdown (.md)、TXT 或代码文件');
       else if (file.size > 30 * 1024 * 1024) setError('文件不能超过 30 MB');
       else {
-        setDraftFiles(files => [...files, file]);
+        const id = crypto.randomUUID();
+        setDraftFiles(files => [...files, { id, file }]);
         setCurrent(c =>
-          c?.id === 'draft' ? { ...c, documents: [...c.documents, { id: crypto.randomUUID(), filename: file.name, status: 'staged' }] } : c
+          c?.id === 'draft' ? { ...c, documents: [...c.documents, { id, filename: file.name, status: 'staged' }] } : c
         );
       }
       e.target.value = '';
@@ -493,6 +605,22 @@ function App() {
     e.target.value = '';
   }
 
+  async function removeDocument(doc: Doc) {
+    if (!current || busy) return;
+    if (doc.status === 'staged') {
+      setDraftFiles(files => files.filter(item => item.id !== doc.id));
+      setCurrent(c => c?.id === 'draft' ? { ...c, documents: c.documents.filter(item => item.id !== doc.id) } : c);
+      return;
+    }
+    try {
+      await api(`/documents/${doc.id}`, { method: 'DELETE' });
+      setCurrent(c => c ? { ...c, documents: c.documents.filter(item => item.id !== doc.id) } : c);
+      setSliceDrawer(null);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   async function openDocumentSlices(docId: string, highlight?: string) {
     try {
       const data = await api<{ document: Doc; slices: DocSliceItem[] }>(`/documents/${docId}/slices`);
@@ -507,11 +635,11 @@ function App() {
     }
   }
 
-  async function openDistillModal(targetId?: string) {
-    const id = targetId || current?.id;
+  async function openDistillModal() {
+    const id = current?.id;
     if (!id || id === 'draft') return;
     try {
-      const data = await api<{ title: string; markdown: string; metrics: HarnessMetrics }>(`/conversations/${id}/distill`);
+      const data = await api<{ title: string; markdown: string }>(`/conversations/${id}/distill`);
       setDistillData(data);
     } catch (e) {
       setError((e as Error).message);
@@ -601,7 +729,7 @@ function App() {
         form.append('reasoning', String(useReasoning));
         if (extra?.intent) form.append('intent', extra.intent);
         if (extra?.useCritic) form.append('use_critic', String(extra.useCritic));
-        if (isNew) for (const file of draftFiles) form.append('files', file);
+        if (isNew) for (const { file } of draftFiles) form.append('files', file);
         for (const file of selectedImages) form.append('images', file);
         request = { method: 'POST', body: form, signal: controller.signal };
       } else {
@@ -789,7 +917,7 @@ function App() {
   }
 
   function rightSafeBound() {
-    return topologyOpen && window.innerWidth >= 960 ? 330 : 16;
+    return topologyOpen && window.innerWidth > 960 ? topologyWidth + 12 : 16;
   }
 
   function pulseElement(el: HTMLElement | null) {
@@ -847,8 +975,8 @@ function App() {
 
   function buildMultiQuotePrompt(userQuestion: string, quotes: CollectedQuote[]): string {
     if (!quotes.length) return userQuestion;
-    const header = quotes.map((q, idx) => `> 引用 ${idx + 1}：${q.quote.replace(/\n+/g, ' ')}`).join('\n');
-    return `请结合以下多处片段回答问题：\n${header}\n\n${userQuestion.trim()}`;
+    const header = quotes.map((q, idx) => `> 引用 ${idx + 1}：${q.quote.replace(/\n+/g, ' ')}`).join('\n\n');
+    return `请结合以下多处片段回答问题：\n\n${header}\n\n${userQuestion.trim()}`;
   }
 
   async function sendMainMessage() {
@@ -902,15 +1030,17 @@ function App() {
       setBranchText('');
       setPatchProposal(null);
     }
-    const maxLeft = Math.max(20, window.innerWidth - rightSafeBound() - 430);
+    const cardWidth = Math.min(cardSize.width, window.innerWidth - 20);
+    const cardHeight = Math.min(cardSize.height, window.innerHeight - 24);
+    const maxLeft = Math.max(10, window.innerWidth - rightSafeBound() - cardWidth - 10);
     if (el) {
       const r = el.getBoundingClientRect();
       setCardPos({
         x: Math.max(16, Math.min(maxLeft, r.right + 10)),
-        y: Math.max(16, Math.min(window.innerHeight - 465, r.top)),
+        y: Math.max(8, Math.min(window.innerHeight - cardHeight - 8, r.top)),
       });
     } else if (!cardPos.x && !cardPos.y) {
-      setCardPos({ x: maxLeft, y: 88 });
+      setCardPos({ x: maxLeft, y: Math.min(88, Math.max(8, window.innerHeight - cardHeight - 8)) });
     } else {
       setCardPos(pos => ({ x: Math.min(pos.x, maxLeft), y: pos.y }));
     }
@@ -952,6 +1082,24 @@ function App() {
     pulseElement(marker || msgEl);
     if (marker && msgEl) pulseElement(msgEl);
     await openBranch(node.id, target, true);
+  }
+
+  async function deleteBranch(targetBranchId: string) {
+    if (!current || busy) return;
+    setBranchToDelete(null);
+    try {
+      const result = await api<{ deleted_ids: string[] }>(`/branches/${targetBranchId}`, { method: 'DELETE' });
+      if (branchId && result.deleted_ids.includes(branchId)) {
+        setBranchId(null);
+        setBranch(null);
+        setSelection(null);
+        setPatchProposal(null);
+      }
+      await loadRoot(current.id);
+      setNotice('分支已删除');
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   async function toggleBranchMemory(targetBranchId: string, include: boolean) {
@@ -1069,7 +1217,7 @@ function App() {
           )}
 
           <div
-            className={'message-text ' + (m.role === 'assistant' ? 'markdown' : '')}
+            className="message-text markdown"
             onMouseUp={e => {
               if (m.role === 'assistant') captureSelection(m, e.currentTarget, inline);
             }}
@@ -1090,7 +1238,7 @@ function App() {
               }
             }}
           >
-            {m.role === 'assistant' ? <MarkdownMessage content={m.content} anchors={anchors} /> : m.content}
+            <MarkdownMessage content={m.content} anchors={m.role === 'assistant' ? anchors : []} />
           </div>
 
           {(annotatedBranches.length > 0 || (m.revisions && m.revisions.length > 0)) && (
@@ -1229,6 +1377,8 @@ function App() {
                 <FileIcon size={15} aria-hidden="true" />
                 <span>{d.filename}</span>
                 <i>{d.status === 'staged' ? '待发送' : '已就绪'}</i>
+                <button type="button" className="doc-remove" aria-label={`移除文档 ${d.filename}`} title="移除文档" disabled={!!busy}
+                  onClick={e => { e.stopPropagation(); void removeDocument(d); }}><CloseIcon size={14} aria-hidden="true" /></button>
               </div>
             ))}
             {!current.documents.length && (
@@ -1281,9 +1431,10 @@ function App() {
             <button onClick={() => setError('')}>×</button>
           </div>
         )}
-        {notice && (
-          <div className="notice" onClick={() => setNotice('')}>
-            {notice} ×
+        {displayNotice && (
+          <div className={`notice ${notice ? 'notice-enter' : 'notice-exit'}`} onClick={() => setNotice('')}
+            onMouseEnter={() => setNoticeHovered(true)} onMouseLeave={() => setNoticeHovered(false)}>
+            {displayNotice} ×
           </div>
         )}
 
@@ -1348,12 +1499,14 @@ function App() {
               <div className="composer">
                 <ImageAttachments files={images} remove={index => setImages(images.filter((_, i) => i !== index))} />
                 <textarea
+                  ref={composerInput}
+                  aria-label="对话输入"
                   onPaste={e => pasteImages(e, false)}
                   placeholder={collectedQuotes.length ? '针对上方已选的跨段引用输入你的问题…' : '提出你的问题，或请 Granuler 帮你阅读文档…'}
                   value={text}
                   onChange={e => setText(e.target.value)}
                   onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       void sendMainMessage();
                     }
@@ -1374,15 +1527,16 @@ function App() {
                   <button type="button" className="image-add" title="添加图片" aria-label="添加图片" onClick={() => imageInput.current?.click()}>
                     <ImagePlusIcon size={18} />
                   </button>
-                  <button className={'search-toggle ' + (search ? 'on' : '')} onClick={() => setSearch(!search)}>
-                    <SearchIcon size={14} aria-hidden="true" /> 联网搜索 {search ? '已开启' : ''}
+                  <button className={'search-toggle ' + (search ? 'on' : '')} aria-pressed={search} onClick={() => setSearch(!search)}>
+                    <SearchIcon size={14} aria-hidden="true" /> 联网搜索
                   </button>
                   <button
                     className={'search-toggle ' + (reasoning ? 'on' : '')}
+                    aria-pressed={reasoning}
                     onClick={() => setReasoning(!reasoning)}
-                    title="开启时请求模型的深度思考过程或摘要"
+                    title={settings.provider === 'glm' && /^glm-5\.(?:3|4)(?:$|-)/i.test(settings.model) ? '当前模型始终启用思考；此按钮控制是否显示思考内容' : '开启时请求模型的深度思考过程或摘要'}
                   >
-                    ✧ 深度思考 {reasoning ? '已开启' : ''}
+                    ✧ 深度思考
                   </button>
                   <span>Enter 发送 · Shift + Enter 换行</span>
                   {busy ? (
@@ -1405,15 +1559,18 @@ function App() {
       {current && (
         <TopologyTreePanel
           open={topologyOpen}
+          width={topologyWidth}
+          onResize={setTopologyWidth}
           onClose={() => setTopologyOpen(false)}
           rootTurns={rootTurns}
           tree={current.tree || []}
-          metrics={current.harness_metrics}
           activeBranchId={branchId}
           activeRootUserId={activeRootUserId}
           onSelectRootTurn={jumpToRootTurn}
           onSelectBranchNode={jumpToTreeNode}
           onToggleBranchMemory={(bid, inc) => void toggleBranchMemory(bid, inc)}
+          onDeleteBranch={setBranchToDelete}
+          deleteDisabled={!!busy}
           onOpenDistill={openDistillModal}
         />
       )}
@@ -1481,17 +1638,29 @@ function App() {
 
       {branchId && branch && (
         <div
-          className="branch-card harness-branch-card"
-          style={{ left: cardPos.x, top: cardPos.y }}
+          ref={cardElement}
+          className={`branch-card harness-branch-card ${expandCard ? 'branch-expand-mode' : ''}`}
+          style={{ left: cardPos.x, top: cardPos.y, width: cardSize.width, height: cardSize.height }}
+          onContextMenu={e => {
+            e.preventDefault();
+            const rect = e.currentTarget.getBoundingClientRect();
+            expandOrigin.current = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+            window.clearTimeout(closeTimer.current);
+            setPinned(true);
+            setExpandCard(true);
+          }}
           onMouseEnter={() => window.clearTimeout(closeTimer.current)}
           onMouseLeave={leaveCard}
           data-testid="active-branch-card"
         >
+          {(['nw', 'ne', 'sw', 'se'] as const).map(corner => (
+            <div key={corner} className={`branch-resize-handle branch-resize-${corner}`} onPointerDown={e => startCardResize(e, corner)} aria-hidden="true" />
+          ))}
           <div className="branch-head drag-handle" onPointerDown={e => startDrag(e, 'card')}>
             <div>
               <span>✦</span>
               <strong>{currentBranchDepth > 1 ? `第 ${currentBranchDepth} 层对话` : '文内对话'}</strong>
-              <small>{pinned ? '已固定' : '悬浮预览'}</small>
+              <small>{expandCard ? '右键结束缩放' : '右键开启跟随缩放'}</small>
             </div>
             <button
               onClick={() => {
@@ -1633,12 +1802,29 @@ function App() {
             onClick={() => {
               const id = chatMenu.id;
               setChatMenu(null);
-              void deleteChat(id);
+              setChatToDelete(id);
             }}
           >
             <TrashIcon size={15} strokeWidth={1.7} aria-hidden="true" />
             删除
           </button>
+        </div>
+      )}
+
+      {(branchToDelete || chatToDelete) && (
+        <div className="modal-backdrop" onMouseDown={() => { setBranchToDelete(null); setChatToDelete(null); }}>
+          <div className="modal branch-delete-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title" onMouseDown={e => e.stopPropagation()}>
+            <div className="modal-heading">
+              <div>
+                <h2 id="delete-dialog-title">{chatToDelete ? '删除会话？' : '删除分支？'}</h2>
+                <p>{chatToDelete ? '此会话及其文档和所有文内问答将被删除。' : '此分支及其所有下级分支将被删除。已应用到原回答的修改会保留。'}</p>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="secondary" onClick={() => { setBranchToDelete(null); setChatToDelete(null); }}>取消</button>
+              <button type="button" className="primary branch-delete-confirm" onClick={() => { if (chatToDelete) void deleteChat(chatToDelete); else if (branchToDelete) void deleteBranch(branchToDelete); }}>删除</button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1704,7 +1890,6 @@ function App() {
         <SessionDistillModal
           title={distillData.title}
           markdown={distillData.markdown}
-          metrics={distillData.metrics}
           onClose={() => setDistillData(null)}
         />
       )}
@@ -1746,10 +1931,12 @@ function SettingsDialog({
     fast_model: settings.fast_model || '',
     reviewer_model: settings.reviewer_model || '',
     ...settings,
+    provider: settingsProvider(settings),
     api_key: '',
   });
   const [status, setStatus] = useState(initialHint || ''),
     [working, setWorking] = useState(false);
+  const drafts = useRef<Record<string, Settings>>({});
 
   async function action(kind: 'save' | 'test' | 'delete') {
     setWorking(true);
@@ -1759,14 +1946,17 @@ function SettingsDialog({
         await api('/settings/test', json('POST', form));
         setStatus('连接成功，模型可以使用。');
       } else if (kind === 'delete') {
-        const s = await api<Settings>('/settings/api-key', { method: 'DELETE' });
-        setForm({ ...form, api_key: '', has_api_key: false, api_key_length: 0, is_configured: s.is_configured });
-        saved({ ...s, api_key: '' });
+        const s = await api<Settings>(`/settings/api-key?provider=${encodeURIComponent(form.provider || 'openai')}`, { method: 'DELETE' });
+        const updated = { ...form, api_key: '', has_api_key: false, api_key_length: 0, has_reviewer_key: false, reviewer_api_key: '', is_configured: s.is_configured };
+        setForm(updated);
+        drafts.current[form.provider || 'openai'] = updated;
+        if (s.provider === settingsProvider(settings)) saved({ ...s, api_key: '' });
         setStatus('API Key 已删除。');
       } else {
         const s = await api<Settings>('/settings', json('PUT', form));
         saved({ ...s, api_key: '' });
         setForm({ ...s, api_key: '' });
+        drafts.current[s.provider || 'openai'] = { ...s, api_key: '' };
         setStatus('设置已保存。');
       }
     } catch (e) {
@@ -1780,9 +1970,39 @@ function SettingsDialog({
     { id: 'deepseek', name: 'DeepSeek', subtitle: 'deepseek-flash', protocol: 'responses', model: 'deepseek-flash', fast_model: 'deepseek-flash', reviewer_model: 'deepseek-flash', base_url: 'https://api.deepseek.com', requires_key: true, key_url: 'https://platform.deepseek.com/api_keys' },
     { id: 'openai', name: 'OpenAI', subtitle: 'gpt-4.1-mini', protocol: 'responses', model: 'gpt-4.1-mini', fast_model: 'gpt-4.1-mini', reviewer_model: 'gpt-4.1', base_url: '', requires_key: true, key_url: 'https://platform.openai.com/api-keys' },
     { id: 'openrouter', name: 'OpenRouter', subtitle: '支持官方入口登录', protocol: 'chat_completions', model: 'openai/gpt-4.1-mini', fast_model: 'openai/gpt-4.1-mini', reviewer_model: 'anthropic/claude-3.7-sonnet', base_url: 'https://openrouter.ai/api/v1', requires_key: true, supports_oauth: true, key_url: 'https://openrouter.ai/keys' },
-    { id: 'ollama', name: '通义 / 兼容 / Ollama', subtitle: 'Chat API (/v1)', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
+    { id: 'glm', name: 'GLM', subtitle: '智谱开放平台', protocol: 'chat_completions', model: 'glm-5.4', fast_model: 'glm-5.4', reviewer_model: 'glm-5.4', base_url: 'https://open.bigmodel.cn/api/paas/v4', requires_key: true, key_url: 'https://bigmodel.cn/usercenter/proj-mgmt/apikeys' },
+    { id: 'qwen', name: 'Qwen', subtitle: '阿里云百炼', protocol: 'chat_completions', model: 'qwen3.7-plus', fast_model: 'qwen3.7-plus', reviewer_model: 'qwen3.7-plus', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', requires_key: true, key_url: 'https://help.aliyun.com/zh/model-studio/get-api-key' },
+    { id: 'ollama', name: '兼容接口 / Ollama', subtitle: 'Chat API (/v1)', protocol: 'chat_completions', model: 'qwen2.5:7b', fast_model: 'qwen2.5:7b', reviewer_model: 'qwen2.5:7b', base_url: 'http://127.0.0.1:11434/v1', requires_key: false },
   ];
-  const matchedPreset = quickPresets.find(p => p.base_url === form.base_url && p.protocol === form.protocol);
+  const matchedPreset = quickPresets.find(p => p.id === form.provider);
+
+  async function selectPreset(p: Preset) {
+    if (working || p.id === form.provider) return;
+    drafts.current[settingsProvider(form)] = form;
+    setWorking(true);
+    setStatus('');
+    try {
+      const cached = drafts.current[p.id];
+      if (cached?.provider === p.id) {
+        setForm(cached);
+      } else {
+        const profile = await api<Settings>(`/settings?provider=${encodeURIComponent(p.id)}`);
+        if (profile.provider !== p.id || typeof profile.profile_exists !== 'boolean') {
+          throw new Error('后端配置接口版本不匹配，请重启后端后重试。');
+        }
+        const next: Settings = profile.profile_exists ? { ...profile, api_key: '' } : {
+          ...defaults, provider: p.id, protocol: p.protocol, model: p.model, fast_model: p.fast_model,
+          reviewer_model: p.reviewer_model, base_url: p.base_url,
+        };
+        drafts.current[p.id] = next;
+        setForm(next);
+      }
+    } catch (e) {
+      setStatus((e as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  }
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
@@ -1803,17 +2023,10 @@ function SettingsDialog({
               <button
                 key={p.id}
                 type="button"
-                className={form.protocol === p.protocol && form.base_url === p.base_url ? 'active' : ''}
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    protocol: p.protocol,
-                    model: p.model,
-                    fast_model: p.fast_model,
-                    reviewer_model: p.reviewer_model,
-                    base_url: p.base_url,
-                  })
-                }
+                className={form.provider === p.id ? 'active' : ''}
+                aria-pressed={form.provider === p.id}
+                disabled={working}
+                onClick={() => void selectPreset(p)}
               >
                 {p.name} <small>{p.subtitle}</small>
               </button>

@@ -112,6 +112,44 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(data['protocol'], 'chat_completions')
             self.assertEqual(data['base_url'], 'https://openrouter.ai/api/v1')
 
+    def test_provider_profiles_isolate_keys_and_preserve_legacy_settings(self):
+        main.CONFIG.write_text(json.dumps({'base_url': 'https://api.deepseek.com', 'model': 'deepseek-flash', 'protocol': 'responses', 'api_key': 'deepseek-secret'}), encoding='utf-8')
+        current = self.client.get('/api/settings').json()
+        self.assertEqual(current['provider'], 'deepseek')
+        self.assertTrue(current['has_api_key'])
+        other = self.client.get('/api/settings?provider=openai').json()
+        self.assertFalse(other['has_api_key'])
+        no_key_test = self.client.post('/api/settings/test', json={'provider': 'openai', 'model': 'gpt-test'})
+        self.assertEqual(no_key_test.status_code, 400)
+        saved = self.client.put('/api/settings', json={'provider': 'openai', 'model': 'gpt-test', 'api_key': 'openai-secret'}).json()
+        self.assertEqual(saved['provider'], 'openai')
+        self.assertEqual(main.settings('deepseek')['api_key'], 'deepseek-secret')
+        self.assertEqual(main.settings('openai')['api_key'], 'openai-secret')
+        self.client.put('/api/settings', json={'provider': 'deepseek', 'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com', 'api_key': ''})
+        self.assertEqual(main.settings()['api_key'], 'deepseek-secret')
+        self.client.delete('/api/settings/api-key?provider=openai')
+        self.assertEqual(main.settings()['api_key'], 'deepseek-secret')
+        self.assertNotIn('api_key', main.settings('openai'))
+        with patch.object(main, 'exchange_openrouter_code', return_value='router-secret'):
+            self.client.post('/api/auth/openrouter/exchange', json={'code': 'code', 'code_verifier': 'verifier'})
+        self.assertEqual(main.settings()['api_key'], 'router-secret')
+        self.assertEqual(main.settings('deepseek')['api_key'], 'deepseek-secret')
+
+    def test_glm_and_qwen_profiles_are_independent(self):
+        providers = [
+            ('glm', 'https://open.bigmodel.cn/api/paas/v4', 'glm-5.4', 'glm-secret'),
+            ('qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus', 'qwen-secret'),
+        ]
+        for provider, url, model, key in providers:
+            self.assertFalse(self.client.get(f'/api/settings?provider={provider}').json()['has_api_key'])
+            result = self.client.put('/api/settings', json={'provider': provider, 'base_url': url, 'model': model, 'protocol': 'chat_completions', 'api_key': key})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(main.settings(provider)['api_key'], key)
+            self.assertEqual(main.infer_provider({'base_url': url}), provider)
+        self.client.delete('/api/settings/api-key?provider=glm')
+        self.assertNotIn('api_key', main.settings('glm'))
+        self.assertEqual(main.settings('qwen')['api_key'], 'qwen-secret')
+
     def test_tertiary_branching_annotation_diff_merge_undo_and_distill(self):
         self.client.put(
             '/api/settings',
@@ -189,8 +227,9 @@ class HarnessTest(unittest.TestCase):
 
             # Distill markdown
             distilled = self.client.get(f'/api/conversations/{root_id}/distill').json()
-            self.assertIn('阅读笔记', distilled['markdown'])
-            self.assertIn('已更新至原文', distilled['markdown'])
+            self.assertTrue(distilled['markdown'].startswith('### Q1.'))
+            self.assertIn('改为 Redis EVAL Lua 原子脚本执行', distilled['markdown'])
+            self.assertNotIn('文内问答与批注', distilled['markdown'])
 
             # Undo revision restores original text
             undo = self.client.post(f"/api/revisions/{applied['revision_id']}/undo").json()
